@@ -1,5 +1,7 @@
-use crate::render::style::{Color, Gradient};
+use std::collections::HashMap;
 use std::fs;
+
+use crate::render::style::{Color, Gradient};
 
 const DEFAULT_THEME: &str = include_str!("themes/default.conf");
 
@@ -26,7 +28,6 @@ pub struct Theme {
     pub main_label: Gradient,
     pub warning_color: Gradient,
     pub caret_color: Gradient,
-    pub keyview_color: Gradient,
     pub main_box: Gradient,
     pub list_box: Gradient,
     pub tabs_box: Gradient,
@@ -64,29 +65,10 @@ pub struct Theme {
     pub editor_brackets: Gradient,
     pub editor_errors: Gradient,
 
-    pub monitor_cpu_key: Gradient,
-    pub monitor_cpu_val: Gradient,
-    pub monitor_gpu_key: Gradient,
-    pub monitor_gpu_val: Gradient,
-    pub monitor_mem_key: Gradient,
-    pub monitor_mem_val: Gradient,
-    pub monitor_term_key: Gradient,
-    pub monitor_term_val: Gradient,
-    pub monitor_divider: Gradient,
-    pub monitor_bar_bounds: Gradient,
-
-    pub clock_time_color: Gradient,
-    pub clock_date_color: Gradient,
-
-    pub macrostats_key: Gradient,
-    pub macrostats_val: Gradient,
-    pub macrostats_err: Gradient,
-
-    pub matrix_head_color: Gradient,
-    pub matrix_body_color: Gradient,
-
     pub scrollbar_vertical: Gradient,
     pub scrollbar_horizontal: Gradient,
+
+    pub widget_colors: HashMap<String, Gradient>,
 }
 
 impl Theme {
@@ -97,7 +79,6 @@ impl Theme {
             main_label: Gradient::default(),
             warning_color: Gradient::default(),
             caret_color: Gradient::default(),
-            keyview_color: Gradient::default(),
             main_box: Gradient::default(),
             list_box: Gradient::default(),
             tabs_box: Gradient::default(),
@@ -135,29 +116,19 @@ impl Theme {
             editor_brackets: Gradient::default(),
             editor_errors: Gradient::default(),
 
-            monitor_cpu_key: Gradient::default(),
-            monitor_cpu_val: Gradient::default(),
-            monitor_gpu_key: Gradient::default(),
-            monitor_gpu_val: Gradient::default(),
-            monitor_mem_key: Gradient::default(),
-            monitor_mem_val: Gradient::default(),
-            monitor_term_key: Gradient::default(),
-            monitor_term_val: Gradient::default(),
-            monitor_divider: Gradient::default(),
-            monitor_bar_bounds: Gradient::default(),
-
-            clock_time_color: Gradient::default(),
-            clock_date_color: Gradient::default(),
-
-            macrostats_key: Gradient::default(),
-            macrostats_val: Gradient::default(),
-            macrostats_err: Gradient::default(),
-
-            matrix_head_color: Gradient::default(),
-            matrix_body_color: Gradient::default(),
             scrollbar_vertical: Gradient::default(),
             scrollbar_horizontal: Gradient::default(),
+
+            widget_colors: HashMap::new(),
         }
+    }
+
+    pub fn color(&self, key: &str) -> Option<Gradient> {
+        self.widget_colors.get(key).copied()
+    }
+
+    pub fn color_or(&self, key: &str, fallback: Gradient) -> Gradient {
+        self.widget_colors.get(key).copied().unwrap_or(fallback)
     }
 }
 
@@ -437,7 +408,6 @@ fn apply_theme_value(theme: &mut Theme, key: &str, val: &str) -> Result<(), Stri
         "main_label" => theme.main_label = parse_gradient(val)?,
         "warning_color" => theme.warning_color = parse_gradient(val)?,
         "caret_color" => theme.caret_color = parse_gradient(val)?,
-        "keyview_color" => theme.keyview_color = parse_gradient(val)?,
         "main_box" => theme.main_box = parse_gradient(val)?,
         "list_box" => theme.list_box = parse_gradient(val)?,
         "tabs_box" => theme.tabs_box = parse_gradient(val)?,
@@ -475,29 +445,15 @@ fn apply_theme_value(theme: &mut Theme, key: &str, val: &str) -> Result<(), Stri
         "editor_brackets" => theme.editor_brackets = parse_gradient(val)?,
         "editor_errors" => theme.editor_errors = parse_gradient(val)?,
 
-        "monitor_cpu_key" => theme.monitor_cpu_key = parse_gradient(val)?,
-        "monitor_cpu_val" => theme.monitor_cpu_val = parse_gradient(val)?,
-        "monitor_gpu_key" => theme.monitor_gpu_key = parse_gradient(val)?,
-        "monitor_gpu_val" => theme.monitor_gpu_val = parse_gradient(val)?,
-        "monitor_mem_key" => theme.monitor_mem_key = parse_gradient(val)?,
-        "monitor_mem_val" => theme.monitor_mem_val = parse_gradient(val)?,
-        "monitor_term_key" => theme.monitor_term_key = parse_gradient(val)?,
-        "monitor_term_val" => theme.monitor_term_val = parse_gradient(val)?,
-        "monitor_divider" => theme.monitor_divider = parse_gradient(val)?,
-        "monitor_bar_bounds" => theme.monitor_bar_bounds = parse_gradient(val)?,
-
-        "clock_time_color" => theme.clock_time_color = parse_gradient(val)?,
-        "clock_date_color" => theme.clock_date_color = parse_gradient(val)?,
-
-        "macrostats_key" => theme.macrostats_key = parse_gradient(val)?,
-        "macrostats_val" => theme.macrostats_val = parse_gradient(val)?,
-        "macrostats_err" => theme.macrostats_err = parse_gradient(val)?,
-
-        "matrix_head_color" => theme.matrix_head_color = parse_gradient(val)?,
-        "matrix_body_color" => theme.matrix_body_color = parse_gradient(val)?,
         "scrollbar_vertical" => theme.scrollbar_vertical = parse_gradient(val)?,
         "scrollbar_horizontal" => theme.scrollbar_horizontal = parse_gradient(val)?,
-        _ => {}
+        _ => {
+            if !key.is_empty() {
+                theme
+                    .widget_colors
+                    .insert(key.to_string(), parse_gradient(val)?);
+            }
+        }
     }
     Ok(())
 }

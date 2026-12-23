@@ -1,6 +1,8 @@
+use std::borrow::Cow;
 use std::time::Duration;
 
 use crate::conf::Config;
+use crate::panels::widgets::{SettingKind, WidgetValue, find_setting_def, registry};
 use crate::{Box, Canvas, Cell, Color, Gradient, Key, Modifier, Style, Terminal};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -27,11 +29,12 @@ pub enum SettingType {
         validation: CustomType,
     },
     Action,
+    ResetWidget(&'static str, &'static str),
 }
 
 #[derive(Debug, Clone)]
 pub struct Setting {
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     pub key: &'static str,
     pub kind: SettingType,
 }
@@ -71,6 +74,7 @@ pub fn available_themes() -> Vec<String> {
 
 fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec<Category> {
     let def = Config::default();
+    let reg = registry();
 
     let mut categories = Vec::new();
 
@@ -78,12 +82,12 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
         name: "Appearance",
         settings: vec![
             Setting {
-                name: "Theme",
+                name: Cow::Borrowed("Theme"),
                 key: "theme",
                 kind: SettingType::Choice(themes.to_vec(), theme_idx),
             },
             Setting {
-                name: "Border",
+                name: Cow::Borrowed("Border"),
                 key: "border_style",
                 kind: SettingType::Choice(
                     vec![
@@ -99,7 +103,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 ),
             },
             Setting {
-                name: "Selected Indicator",
+                name: Cow::Borrowed("Selected Indicator"),
                 key: "indicator_style",
                 kind: SettingType::Choice(
                     vec![
@@ -115,7 +119,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 ),
             },
             Setting {
-                name: "Show Caret",
+                name: Cow::Borrowed("Show Caret"),
                 key: "show_caret",
                 kind: SettingType::Choice(
                     vec!["true".to_string(), "false".to_string()],
@@ -123,7 +127,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 ),
             },
             Setting {
-                name: "Tabs",
+                name: Cow::Borrowed("Tabs"),
                 key: "tabs_num",
                 kind: SettingType::Choice(
                     vec![
@@ -138,7 +142,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 ),
             },
             Setting {
-                name: "Scrollbar Vert",
+                name: Cow::Borrowed("Scrollbar Vert"),
                 key: "scrollbar_vertical",
                 kind: SettingType::Choice(
                     vec!["true".to_string(), "false".to_string()],
@@ -146,7 +150,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 ),
             },
             Setting {
-                name: "Vert Mode",
+                name: Cow::Borrowed("Vert Mode"),
                 key: "scrollbar_vertical_mode",
                 kind: SettingType::Choice(
                     vec![
@@ -164,7 +168,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 ),
             },
             Setting {
-                name: "Vert Style",
+                name: Cow::Borrowed("Vert Style"),
                 key: "scrollbar_vertical_style",
                 kind: SettingType::Choice(
                     vec![
@@ -182,7 +186,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 ),
             },
             Setting {
-                name: "Scrollbar Horiz",
+                name: Cow::Borrowed("Scrollbar Horiz"),
                 key: "scrollbar_horizontal",
                 kind: SettingType::Choice(
                     vec!["true".to_string(), "false".to_string()],
@@ -190,7 +194,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 ),
             },
             Setting {
-                name: "Horiz Mode",
+                name: Cow::Borrowed("Horiz Mode"),
                 key: "scrollbar_horizontal_mode",
                 kind: SettingType::Choice(
                     vec![
@@ -208,7 +212,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 ),
             },
             Setting {
-                name: "Horiz Style",
+                name: Cow::Borrowed("Horiz Style"),
                 key: "scrollbar_horizontal_style",
                 kind: SettingType::Choice(
                     vec![
@@ -226,7 +230,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 ),
             },
             Setting {
-                name: "Reset Appearance",
+                name: Cow::Borrowed("Reset Appearance"),
                 key: "reset_appearance",
                 kind: SettingType::Action,
             },
@@ -237,7 +241,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
         name: "Settings",
         settings: vec![
             Setting {
-                name: "Settings Style",
+                name: Cow::Borrowed("Settings Style"),
                 key: "settings_style",
                 kind: SettingType::Choice(
                     vec![
@@ -253,7 +257,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 ),
             },
             Setting {
-                name: "Choice Indicator",
+                name: Cow::Borrowed("Selection Indicator"),
                 key: "setting_indicator_choice",
                 kind: SettingType::Choice(
                     vec![
@@ -269,15 +273,15 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 ),
             },
             Setting {
-                name: "Custom Indicator",
-                key: "setting_indicator_custom",
+                name: Cow::Borrowed("Int Indicator"),
+                key: "setting_indicator_int",
                 kind: SettingType::Choice(
                     vec![
                         "modern".to_string(),
                         "classic".to_string(),
                         "none".to_string(),
                     ],
-                    match config.setting_indicator_custom.as_str() {
+                    match config.setting_indicator_int.as_str() {
                         "classic" => 1,
                         "none" => 2,
                         _ => 0,
@@ -285,7 +289,23 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 ),
             },
             Setting {
-                name: "Fancy Bools",
+                name: Cow::Borrowed("Float Indicator"),
+                key: "setting_indicator_float",
+                kind: SettingType::Choice(
+                    vec![
+                        "modern".to_string(),
+                        "classic".to_string(),
+                        "none".to_string(),
+                    ],
+                    match config.setting_indicator_float.as_str() {
+                        "classic" => 1,
+                        "none" => 2,
+                        _ => 0,
+                    },
+                ),
+            },
+            Setting {
+                name: Cow::Borrowed("Fancy Bools"),
                 key: "fancy_bools",
                 kind: SettingType::Choice(
                     vec!["true".to_string(), "false".to_string()],
@@ -293,18 +313,28 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 ),
             },
             Setting {
-                name: "Reset Settings Menu",
+                name: Cow::Borrowed("Reset Settings Menu"),
                 key: "reset_settings_menu",
                 kind: SettingType::Action,
             },
         ],
     });
 
+    let mut deck_modes = Vec::with_capacity(1 + reg.len());
+    deck_modes.push("title".to_string());
+    for desc in reg {
+        deck_modes.push(desc.id.to_string());
+    }
+    let deck_mode_idx = deck_modes
+        .iter()
+        .position(|m| m == &config.deck_mode)
+        .unwrap_or(0);
+
     categories.push(Category {
         name: "Deck",
         settings: vec![
             Setting {
-                name: "Deck",
+                name: Cow::Borrowed("Deck"),
                 key: "deck",
                 kind: SettingType::Choice(
                     vec!["true".to_string(), "false".to_string()],
@@ -312,587 +342,95 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 ),
             },
             Setting {
-                name: "Deck Mode",
+                name: Cow::Borrowed("Deck Mode"),
                 key: "deck_mode",
-                kind: SettingType::Choice(
-                    vec![
-                        "title".to_string(),
-                        "keyvis".to_string(),
-                        "monitor".to_string(),
-                        "clock".to_string(),
-                        "macrostats".to_string(),
-                        "matrix".to_string(),
-                    ],
-                    match config.deck_mode.as_str() {
-                        "keyvis" => 1,
-                        "monitor" => 2,
-                        "clock" => 3,
-                        "macrostats" => 4,
-                        "matrix" => 5,
-                        _ => 0,
-                    },
-                ),
+                kind: SettingType::Choice(deck_modes, deck_mode_idx),
             },
             Setting {
-                name: "Reset Deck",
+                name: Cow::Borrowed("Reset Deck"),
                 key: "reset_deck",
                 kind: SettingType::Action,
             },
         ],
     });
 
-    categories.push(Category {
-        name: "Keyvis",
-        settings: vec![
-            Setting {
-                name: "Width",
-                key: "keyvis_width",
-                kind: SettingType::Custom {
-                    value: config.keyvis_width.to_string(),
-                    default: def.keyvis_width.to_string(),
-                    validation: CustomType::IntRange(1, 1024),
-                },
-            },
-            Setting {
-                name: "Height",
-                key: "keyvis_height",
-                kind: SettingType::Custom {
-                    value: config.keyvis_height.to_string(),
-                    default: def.keyvis_height.to_string(),
-                    validation: CustomType::IntRange(2, 32),
-                },
-            },
-            Setting {
-                name: "Steps",
-                key: "keyvis_steps",
-                kind: SettingType::Choice(
-                    vec![
-                        "1".to_string(),
-                        "2".to_string(),
-                        "3".to_string(),
-                        "4".to_string(),
-                    ],
-                    config.keyvis_steps.clamp(1, 4).saturating_sub(1),
-                ),
-            },
-            Setting {
-                name: "Spread",
-                key: "keyvis_spread",
-                kind: SettingType::Custom {
-                    value: config.keyvis_spread.to_string(),
-                    default: def.keyvis_spread.to_string(),
-                    validation: CustomType::IntRange(2, 32),
-                },
-            },
-            Setting {
-                name: "Force",
-                key: "keyvis_force",
-                kind: SettingType::Custom {
-                    value: config.keyvis_force.to_string(),
-                    default: def.keyvis_force.to_string(),
-                    validation: CustomType::FloatRange(0.1, 1.0),
-                },
-            },
-            Setting {
-                name: "Gravity",
-                key: "keyvis_gravity",
-                kind: SettingType::Custom {
-                    value: config.keyvis_gravity.to_string(),
-                    default: def.keyvis_gravity.to_string(),
-                    validation: CustomType::FloatRange(0.1, 1.0),
-                },
-            },
-            Setting {
-                name: "Tension",
-                key: "keyvis_tension",
-                kind: SettingType::Custom {
-                    value: config.keyvis_tension.to_string(),
-                    default: def.keyvis_tension.to_string(),
-                    validation: CustomType::FloatRange(0.1, 1.0),
-                },
-            },
-            Setting {
-                name: "Base",
-                key: "keyvis_base",
-                kind: SettingType::Choice(
+    for desc in reg {
+        if desc.settings.is_empty() {
+            continue;
+        }
+        let mut widget_settings = Vec::with_capacity(desc.settings.len() + 1);
+        for s_def in desc.settings {
+            let kind = match &s_def.kind {
+                SettingKind::Bool(default) => SettingType::Choice(
                     vec!["true".to_string(), "false".to_string()],
-                    if config.keyvis_base { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "Reset Keyvis",
-                key: "reset_keyvis",
-                kind: SettingType::Action,
-            },
-        ],
-    });
-
-    categories.push(Category {
-        name: "Monitor",
-        settings: vec![
-            Setting {
-                name: "CPU",
-                key: "monitor_cpu",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.monitor_cpu { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "GPU",
-                key: "monitor_gpu",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.monitor_gpu { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "MEM",
-                key: "monitor_mem",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.monitor_mem { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "CPU Style",
-                key: "monitor_cpu_style",
-                kind: SettingType::Choice(
-                    vec![
-                        "pct".to_string(),
-                        "bar".to_string(),
-                        "graph".to_string(),
-                        "pctbar".to_string(),
-                        "pctgraph".to_string(),
-                    ],
-                    match config.monitor_cpu_style.as_str() {
-                        "bar" => 1,
-                        "graph" => 2,
-                        "pctbar" => 3,
-                        "pctgraph" => 4,
-                        _ => 0,
-                    },
-                ),
-            },
-            Setting {
-                name: "GPU Style",
-                key: "monitor_gpu_style",
-                kind: SettingType::Choice(
-                    vec![
-                        "pct".to_string(),
-                        "bar".to_string(),
-                        "graph".to_string(),
-                        "pctbar".to_string(),
-                        "pctgraph".to_string(),
-                    ],
-                    match config.monitor_gpu_style.as_str() {
-                        "bar" => 1,
-                        "graph" => 2,
-                        "pctbar" => 3,
-                        "pctgraph" => 4,
-                        _ => 0,
-                    },
-                ),
-            },
-            Setting {
-                name: "MEM Style",
-                key: "monitor_mem_style",
-                kind: SettingType::Choice(
-                    vec![
-                        "pct".to_string(),
-                        "used".to_string(),
-                        "bar".to_string(),
-                        "graph".to_string(),
-                        "pctbar".to_string(),
-                        "pctgraph".to_string(),
-                    ],
-                    match config.monitor_mem_style.as_str() {
-                        "used" => 1,
-                        "bar" => 2,
-                        "graph" => 3,
-                        "pctbar" => 4,
-                        "pctgraph" => 5,
-                        _ => 0,
-                    },
-                ),
-            },
-            Setting {
-                name: "TERM",
-                key: "monitor_term",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.monitor_term { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "Bar",
-                key: "monitor_bar",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.monitor_bar { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "Bar Style",
-                key: "monitor_bar_style",
-                kind: SettingType::Choice(
-                    vec!["background".to_string(), "caps".to_string()],
-                    match config.monitor_bar_style.as_str() {
-                        "caps" => 1,
-                        _ => 0,
-                    },
-                ),
-            },
-            Setting {
-                name: "Bar Width",
-                key: "monitor_bar_width",
-                kind: SettingType::Custom {
-                    value: config.monitor_bar_width.to_string(),
-                    default: def.monitor_bar_width.to_string(),
-                    validation: CustomType::IntRange(4, 16),
-                },
-            },
-            Setting {
-                name: "Divider",
-                key: "monitor_divider",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.monitor_divider { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "Icons",
-                key: "monitor_icons",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.monitor_icons { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "Reset Monitor",
-                key: "reset_monitor",
-                kind: SettingType::Action,
-            },
-        ],
-    });
-
-    categories.push(Category {
-        name: "Clock",
-        settings: vec![
-            Setting {
-                name: "Date",
-                key: "clock_date",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.clock_date { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "Date Style",
-                key: "clock_date_style",
-                kind: SettingType::Choice(
-                    vec![
-                        "eu".to_string(),
-                        "us".to_string(),
-                        "clean".to_string(),
-                        "mon name".to_string(),
-                        "rfc 2822".to_string(),
-                    ],
-                    match config.clock_date_style.as_str() {
-                        "us" => 1,
-                        "clean" => 2,
-                        "mon name" => 3,
-                        "rfc 2822" => 4,
-                        _ => 0,
-                    },
-                ),
-            },
-            Setting {
-                name: "Mode",
-                key: "clock_mode",
-                kind: SettingType::Choice(
-                    vec!["small".to_string(), "big".to_string()],
-                    match config.clock_mode.as_str() {
-                        "big" => 1,
-                        _ => 0,
-                    },
-                ),
-            },
-            Setting {
-                name: "Position",
-                key: "clock_position",
-                kind: SettingType::Choice(
-                    vec!["left".to_string(), "mid".to_string(), "right".to_string()],
-                    match config.clock_position.as_str() {
-                        "mid" => 1,
-                        "right" => 2,
-                        _ => 0,
-                    },
-                ),
-            },
-            Setting {
-                name: "Format",
-                key: "clock_format",
-                kind: SettingType::Choice(
-                    vec!["12h".to_string(), "24h".to_string()],
-                    match config.clock_format.as_str() {
-                        "12h" => 0,
-                        _ => 1,
-                    },
-                ),
-            },
-            Setting {
-                name: "Show Seconds",
-                key: "clock_seconds",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.clock_seconds { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "Reset Clock",
-                key: "reset_clock",
-                kind: SettingType::Action,
-            },
-        ],
-    });
-
-    categories.push(Category {
-        name: "Macrostats",
-        settings: vec![
-            Setting {
-                name: "Icons",
-                key: "macrostats_icons",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.macrostats_icons { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "Edit Show Name",
-                key: "macrostats_edit_name",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.macrostats_edit_name { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "Edit Errors",
-                key: "macrostats_edit_err",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.macrostats_edit_err { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "Edit Errors Style",
-                key: "macrostats_edit_err_style",
-                kind: SettingType::Choice(
-                    vec!["text".to_string(), "chart".to_string(), "both".to_string()],
-                    match config.macrostats_edit_err_style.as_str() {
-                        "chart" => 1,
-                        "both" => 2,
-                        _ => 0,
-                    },
-                ),
-            },
-            Setting {
-                name: "Edit Show Created",
-                key: "macrostats_edit_created",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.macrostats_edit_created { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "Edit Show Lines",
-                key: "macrostats_edit_lines",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.macrostats_edit_lines { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "Edit Show Code",
-                key: "macrostats_edit_code",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.macrostats_edit_code { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "Run Show Name",
-                key: "macrostats_run_name",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.macrostats_run_name { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "Run Show Elapsed",
-                key: "macrostats_run_elapsed",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.macrostats_run_elapsed { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "Run Show CPU",
-                key: "macrostats_run_cpu",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.macrostats_run_cpu { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "Lib Show Name",
-                key: "macrostats_lib_name",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.macrostats_lib_name { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "Lib Show Created",
-                key: "macrostats_lib_created",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.macrostats_lib_created { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "Lib Show Size",
-                key: "macrostats_lib_size",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.macrostats_lib_size { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "Lib Show Status",
-                key: "macrostats_lib_status",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.macrostats_lib_status { 0 } else { 1 },
-                ),
-            },
-            Setting {
-                name: "Err Chart Length",
-                key: "macrostats_err_chart_len",
-                kind: SettingType::Custom {
-                    value: config.macrostats_err_chart_len.to_string(),
-                    default: def.macrostats_err_chart_len.to_string(),
-                    validation: CustomType::IntRange(4, 16),
-                },
-            },
-            Setting {
-                name: "Err Chart Numbers",
-                key: "macrostats_err_chart_num",
-                kind: SettingType::Choice(
-                    vec!["true".to_string(), "false".to_string()],
-                    if config.macrostats_err_chart_num {
+                    if config.widget_bool(s_def.key, *default) {
                         0
                     } else {
                         1
                     },
                 ),
-            },
-            Setting {
-                name: "Reset Macrostats",
-                key: "reset_macrostats",
-                kind: SettingType::Action,
-            },
-        ],
-    });
-
-    categories.push(Category {
-        name: "Matrix",
-        settings: vec![
-            Setting {
-                name: "Height",
-                key: "matrix_height",
-                kind: SettingType::Custom {
-                    value: config.matrix_height.to_string(),
-                    default: def.matrix_height.to_string(),
-                    validation: CustomType::IntRange(2, 32),
+                SettingKind::Int { default, min, max } => SettingType::Custom {
+                    value: config.widget_int(s_def.key, *default).to_string(),
+                    default: default.to_string(),
+                    validation: CustomType::IntRange(*min, *max),
                 },
-            },
-            Setting {
-                name: "Density",
-                key: "matrix_density",
-                kind: SettingType::Custom {
-                    value: config.matrix_density.to_string(),
-                    default: def.matrix_density.to_string(),
-                    validation: CustomType::IntRange(1, 200),
+                SettingKind::Float { default, min, max } => SettingType::Custom {
+                    value: config.widget_float(s_def.key, *default).to_string(),
+                    default: default.to_string(),
+                    validation: CustomType::FloatRange(*min, *max),
                 },
-            },
-            Setting {
-                name: "Dim Ratio",
-                key: "matrix_dim_ratio",
-                kind: SettingType::Custom {
-                    value: config.matrix_dim_ratio.to_string(),
-                    default: def.matrix_dim_ratio.to_string(),
-                    validation: CustomType::IntRange(0, 100),
+                SettingKind::IntChoice { options, default } => {
+                    let cur = config.widget_int(s_def.key, *default);
+                    let opts: Vec<String> = options.iter().map(|v| v.to_string()).collect();
+                    let idx = options.iter().position(|&v| v == cur).unwrap_or_else(|| {
+                        options.iter().position(|&v| v == *default).unwrap_or(0)
+                    });
+                    SettingType::Choice(opts, idx)
+                }
+                SettingKind::Choice { options, default } => {
+                    let cur = config.widget_str(s_def.key, default);
+                    let opts: Vec<String> = options.iter().map(|s| (*s).to_string()).collect();
+                    let idx = options.iter().position(|&o| o == cur).unwrap_or_else(|| {
+                        options.iter().position(|&o| o == *default).unwrap_or(0)
+                    });
+                    SettingType::Choice(opts, idx)
+                }
+                SettingKind::Text { default } => SettingType::Custom {
+                    value: config.widget_str(s_def.key, default).to_string(),
+                    default: (*default).to_string(),
+                    validation: CustomType::Text,
                 },
-            },
-            Setting {
-                name: "Speed",
-                key: "matrix_speed",
-                kind: SettingType::Custom {
-                    value: config.matrix_speed.to_string(),
-                    default: def.matrix_speed.to_string(),
-                    validation: CustomType::FloatRange(0.1, 5.0),
-                },
-            },
-            Setting {
-                name: "Direction",
-                key: "matrix_direction",
-                kind: SettingType::Choice(
-                    vec![
-                        "down".to_string(),
-                        "up".to_string(),
-                        "left".to_string(),
-                        "right".to_string(),
-                    ],
-                    match config.matrix_direction.as_str() {
-                        "up" => 1,
-                        "left" => 2,
-                        "right" => 3,
-                        _ => 0,
-                    },
-                ),
-            },
-            Setting {
-                name: "Min Length",
-                key: "matrix_min_length",
-                kind: SettingType::Custom {
-                    value: config.matrix_min_length.to_string(),
-                    default: def.matrix_min_length.to_string(),
-                    validation: CustomType::IntRange(2, 64),
-                },
-            },
-            Setting {
-                name: "Max Length",
-                key: "matrix_max_length",
-                kind: SettingType::Custom {
-                    value: config.matrix_max_length.to_string(),
-                    default: def.matrix_max_length.to_string(),
-                    validation: CustomType::IntRange(2, 64),
-                },
-            },
-            Setting {
-                name: "Reset Matrix",
-                key: "reset_matrix",
-                kind: SettingType::Action,
-            },
-        ],
-    });
+                SettingKind::Char { default } => {
+                    let d = default.to_string();
+                    SettingType::Custom {
+                        value: config.widget_str(s_def.key, &d).to_string(),
+                        default: d,
+                        validation: CustomType::Char,
+                    }
+                }
+            };
+            widget_settings.push(Setting {
+                name: Cow::Borrowed(s_def.label),
+                key: s_def.key,
+                kind,
+            });
+        }
+        widget_settings.push(Setting {
+            name: Cow::Owned(format!("Reset {}", desc.category)),
+            key: "",
+            kind: SettingType::ResetWidget(desc.id, desc.category),
+        });
+        categories.push(Category {
+            name: desc.category,
+            settings: widget_settings,
+        });
+    }
 
     categories.push(Category {
         name: "Library",
         settings: vec![
             Setting {
-                name: "Lib Width",
+                name: Cow::Borrowed("Lib Width"),
                 key: "lib_width",
                 kind: SettingType::Custom {
                     value: config.lib_width.to_string(),
@@ -901,7 +439,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Sorting",
+                name: Cow::Borrowed("Sorting"),
                 key: "lib_sorting",
                 kind: SettingType::Choice(
                     vec![
@@ -917,12 +455,12 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 ),
             },
             Setting {
-                name: "Reset Order",
+                name: Cow::Borrowed("Reset Order"),
                 key: "reset_order",
                 kind: SettingType::Action,
             },
             Setting {
-                name: "Reset Library",
+                name: Cow::Borrowed("Reset Library"),
                 key: "reset_library",
                 kind: SettingType::Action,
             },
@@ -933,7 +471,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
         name: "Library Keybinds",
         settings: vec![
             Setting {
-                name: "New File",
+                name: Cow::Borrowed("New File"),
                 key: "bind_lib_new_file",
                 kind: SettingType::Custom {
                     value: config.bind_lib_new_file.to_string(),
@@ -942,7 +480,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "New Folder",
+                name: Cow::Borrowed("New Folder"),
                 key: "bind_lib_new_folder",
                 kind: SettingType::Custom {
                     value: config.bind_lib_new_folder.to_string(),
@@ -951,7 +489,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Edit/Run",
+                name: Cow::Borrowed("Edit/Run"),
                 key: "bind_lib_edit",
                 kind: SettingType::Custom {
                     value: config.bind_lib_edit.to_string(),
@@ -960,7 +498,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Rename",
+                name: Cow::Borrowed("Rename"),
                 key: "bind_lib_rename",
                 kind: SettingType::Custom {
                     value: config.bind_lib_rename.to_string(),
@@ -969,7 +507,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Delete",
+                name: Cow::Borrowed("Delete"),
                 key: "bind_lib_delete",
                 kind: SettingType::Custom {
                     value: config.bind_lib_delete.to_string(),
@@ -978,7 +516,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Move Up",
+                name: Cow::Borrowed("Move Up"),
                 key: "bind_lib_move_up",
                 kind: SettingType::Custom {
                     value: config.bind_lib_move_up.to_string(),
@@ -987,7 +525,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Move Down",
+                name: Cow::Borrowed("Move Down"),
                 key: "bind_lib_move_down",
                 kind: SettingType::Custom {
                     value: config.bind_lib_move_down.to_string(),
@@ -996,7 +534,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Move Out",
+                name: Cow::Borrowed("Move Out"),
                 key: "bind_lib_move_out",
                 kind: SettingType::Custom {
                     value: config.bind_lib_move_out.to_string(),
@@ -1005,7 +543,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Move In",
+                name: Cow::Borrowed("Move In"),
                 key: "bind_lib_move_in",
                 kind: SettingType::Custom {
                     value: config.bind_lib_move_in.to_string(),
@@ -1014,7 +552,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Reset Library Keybinds",
+                name: Cow::Borrowed("Reset Library Keybinds"),
                 key: "reset_lib_keybinds",
                 kind: SettingType::Action,
             },
@@ -1025,7 +563,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
         name: "Editor",
         settings: vec![
             Setting {
-                name: "Tab Backspace",
+                name: Cow::Borrowed("Tab Backspace"),
                 key: "edit_tab_backspace",
                 kind: SettingType::Choice(
                     vec!["true".to_string(), "false".to_string()],
@@ -1033,7 +571,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 ),
             },
             Setting {
-                name: "Auto Indent",
+                name: Cow::Borrowed("Auto Indent"),
                 key: "edit_auto_indent",
                 kind: SettingType::Choice(
                     vec!["true".to_string(), "false".to_string()],
@@ -1041,7 +579,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 ),
             },
             Setting {
-                name: "Auto Bracket",
+                name: Cow::Borrowed("Auto Bracket"),
                 key: "edit_auto_bracket",
                 kind: SettingType::Choice(
                     vec!["true".to_string(), "false".to_string()],
@@ -1049,7 +587,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 ),
             },
             Setting {
-                name: "Highlight Trailing Spaces",
+                name: Cow::Borrowed("Highlight Trailing Spaces"),
                 key: "highlight_trailing_spaces",
                 kind: SettingType::Choice(
                     vec!["true".to_string(), "false".to_string()],
@@ -1061,7 +599,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 ),
             },
             Setting {
-                name: "Error Highlight",
+                name: Cow::Borrowed("Error Highlight"),
                 key: "edit_error_highlight",
                 kind: SettingType::Choice(
                     vec!["background".to_string(), "underline".to_string()],
@@ -1072,7 +610,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 ),
             },
             Setting {
-                name: "Reset Editor",
+                name: Cow::Borrowed("Reset Editor"),
                 key: "reset_editor",
                 kind: SettingType::Action,
             },
@@ -1083,7 +621,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
         name: "Editor Keybinds",
         settings: vec![
             Setting {
-                name: "Insert Mode",
+                name: Cow::Borrowed("Insert Mode"),
                 key: "bind_edit_insert",
                 kind: SettingType::Custom {
                     value: config.bind_edit_insert.to_string(),
@@ -1092,7 +630,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Visual Mode",
+                name: Cow::Borrowed("Visual Mode"),
                 key: "bind_edit_visual",
                 kind: SettingType::Custom {
                     value: config.bind_edit_visual.to_string(),
@@ -1101,7 +639,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Fold",
+                name: Cow::Borrowed("Fold"),
                 key: "bind_edit_fold",
                 kind: SettingType::Custom {
                     value: config.bind_edit_fold.to_string(),
@@ -1110,7 +648,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Move Left",
+                name: Cow::Borrowed("Move Left"),
                 key: "bind_edit_left",
                 kind: SettingType::Custom {
                     value: config.bind_edit_left.to_string(),
@@ -1119,7 +657,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Move Right",
+                name: Cow::Borrowed("Move Right"),
                 key: "bind_edit_right",
                 kind: SettingType::Custom {
                     value: config.bind_edit_right.to_string(),
@@ -1128,7 +666,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Move Up",
+                name: Cow::Borrowed("Move Up"),
                 key: "bind_edit_up",
                 kind: SettingType::Custom {
                     value: config.bind_edit_up.to_string(),
@@ -1137,7 +675,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Move Down",
+                name: Cow::Borrowed("Move Down"),
                 key: "bind_edit_down",
                 kind: SettingType::Custom {
                     value: config.bind_edit_down.to_string(),
@@ -1146,7 +684,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Next Word",
+                name: Cow::Borrowed("Next Word"),
                 key: "bind_edit_word_next",
                 kind: SettingType::Custom {
                     value: config.bind_edit_word_next.to_string(),
@@ -1155,7 +693,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Prev Word",
+                name: Cow::Borrowed("Prev Word"),
                 key: "bind_edit_word_prev",
                 kind: SettingType::Custom {
                     value: config.bind_edit_word_prev.to_string(),
@@ -1164,7 +702,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Line Start",
+                name: Cow::Borrowed("Line Start"),
                 key: "bind_edit_line_start",
                 kind: SettingType::Custom {
                     value: config.bind_edit_line_start.to_string(),
@@ -1173,7 +711,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Line End",
+                name: Cow::Borrowed("Line End"),
                 key: "bind_edit_line_end",
                 kind: SettingType::Custom {
                     value: config.bind_edit_line_end.to_string(),
@@ -1182,7 +720,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Select All",
+                name: Cow::Borrowed("Select All"),
                 key: "bind_edit_select_all",
                 kind: SettingType::Custom {
                     value: config.bind_edit_select_all.to_string(),
@@ -1191,7 +729,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "File Bounds",
+                name: Cow::Borrowed("File Bounds"),
                 key: "bind_edit_file_bounds",
                 kind: SettingType::Custom {
                     value: config.bind_edit_file_bounds.to_string(),
@@ -1200,7 +738,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Delete",
+                name: Cow::Borrowed("Delete"),
                 key: "bind_edit_delete",
                 kind: SettingType::Custom {
                     value: config.bind_edit_delete.to_string(),
@@ -1209,7 +747,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Copy",
+                name: Cow::Borrowed("Copy"),
                 key: "bind_edit_copy",
                 kind: SettingType::Custom {
                     value: config.bind_edit_copy.to_string(),
@@ -1218,7 +756,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Paste",
+                name: Cow::Borrowed("Paste"),
                 key: "bind_edit_paste",
                 kind: SettingType::Custom {
                     value: config.bind_edit_paste.to_string(),
@@ -1227,7 +765,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Search",
+                name: Cow::Borrowed("Search"),
                 key: "bind_edit_search",
                 kind: SettingType::Custom {
                     value: config.bind_edit_search.to_string(),
@@ -1236,7 +774,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Error Jump",
+                name: Cow::Borrowed("Error Jump"),
                 key: "bind_edit_error_jump",
                 kind: SettingType::Custom {
                     value: config.bind_edit_error_jump.to_string(),
@@ -1245,7 +783,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Undo",
+                name: Cow::Borrowed("Undo"),
                 key: "bind_edit_undo",
                 kind: SettingType::Custom {
                     value: config.bind_edit_undo.to_string(),
@@ -1254,7 +792,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Redo",
+                name: Cow::Borrowed("Redo"),
                 key: "bind_edit_redo",
                 kind: SettingType::Custom {
                     value: config.bind_edit_redo.to_string(),
@@ -1263,7 +801,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Save",
+                name: Cow::Borrowed("Save"),
                 key: "bind_edit_save",
                 kind: SettingType::Custom {
                     value: config.bind_edit_save.to_string(),
@@ -1272,7 +810,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 },
             },
             Setting {
-                name: "Reset Editor Keybinds",
+                name: Cow::Borrowed("Reset Editor Keybinds"),
                 key: "reset_edit_keybinds",
                 kind: SettingType::Action,
             },
@@ -1283,7 +821,7 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
         name: "Advanced",
         settings: vec![
             Setting {
-                name: "Double Q Exit",
+                name: Cow::Borrowed("Double Q Exit"),
                 key: "double_q_exit",
                 kind: SettingType::Choice(
                     vec!["true".to_string(), "false".to_string()],
@@ -1291,17 +829,17 @@ fn build_categories(config: &Config, themes: &[String], theme_idx: usize) -> Vec
                 ),
             },
             Setting {
-                name: "Reset Config",
+                name: Cow::Borrowed("Reset Config"),
                 key: "reset_config",
                 kind: SettingType::Action,
             },
             Setting {
-                name: "Reset Lib",
+                name: Cow::Borrowed("Reset Lib"),
                 key: "reset_lib",
                 kind: SettingType::Action,
             },
             Setting {
-                name: "Reset Macrodata",
+                name: Cow::Borrowed("Reset Macrodata"),
                 key: "reset_macrodata",
                 kind: SettingType::Action,
             },
@@ -1357,22 +895,6 @@ pub fn settings_modal(
                 }
             }
         };
-        ($config:expr, $set:expr, text $key:expr, $field:ident) => {
-            if $set.key == $key {
-                if let SettingType::Custom { value, .. } = &$set.kind {
-                    $config.$field = value.clone();
-                }
-            }
-        };
-        ($config:expr, $set:expr, parse $key:expr, $field:ident) => {
-            if $set.key == $key {
-                if let SettingType::Custom { value, .. } = &$set.kind {
-                    if let Ok(v) = value.parse() {
-                        $config.$field = v;
-                    }
-                }
-            }
-        };
         ($config:expr, $set:expr, parse_clamp $key:expr, $field:ident, $min:expr, $max:expr) => {
             if $set.key == $key {
                 if let SettingType::Custom { value, .. } = &$set.kind {
@@ -1411,7 +933,8 @@ pub fn settings_modal(
             for set in &cat.settings {
                 apply_setting!(config, set, choice "settings_style", settings_style);
                 apply_setting!(config, set, choice "setting_indicator_choice", setting_indicator_choice);
-                apply_setting!(config, set, choice "setting_indicator_custom", setting_indicator_custom);
+                apply_setting!(config, set, choice "setting_indicator_int", setting_indicator_int);
+                apply_setting!(config, set, choice "setting_indicator_float", setting_indicator_float);
                 apply_setting!(config, set, bool "fancy_bools", fancy_bools);
                 apply_setting!(config, set, choice "theme", theme);
                 apply_setting!(config, set, choice "border_style", border_style);
@@ -1430,60 +953,6 @@ pub fn settings_modal(
                 apply_setting!(config, set, bool "scrollbar_horizontal", scrollbar_horizontal);
                 apply_setting!(config, set, choice "scrollbar_horizontal_mode", scrollbar_horizontal_mode);
                 apply_setting!(config, set, choice "scrollbar_horizontal_style", scrollbar_horizontal_style);
-
-                apply_setting!(config, set, parse_clamp "keyvis_width", keyvis_width, 1, 1024);
-                apply_setting!(config, set, parse_clamp "keyvis_height", keyvis_height, 2, 32);
-                apply_setting!(config, set, choice_offset "keyvis_steps", keyvis_steps, 1);
-                apply_setting!(config, set, parse_clamp "keyvis_spread", keyvis_spread, 2, 32);
-                apply_setting!(config, set, parse_clamp "keyvis_force", keyvis_force, 0.1, 1.0);
-                apply_setting!(config, set, parse_clamp "keyvis_gravity", keyvis_gravity, 0.1, 1.0);
-                apply_setting!(config, set, parse_clamp "keyvis_tension", keyvis_tension, 0.1, 1.0);
-                apply_setting!(config, set, bool "keyvis_base", keyvis_base);
-
-                apply_setting!(config, set, parse_clamp "matrix_height", matrix_height, 2, 32);
-                apply_setting!(config, set, parse_clamp "matrix_density", matrix_density, 1, 200);
-                apply_setting!(config, set, parse_clamp "matrix_dim_ratio", matrix_dim_ratio, 0, 100);
-                apply_setting!(config, set, parse_clamp "matrix_speed", matrix_speed, 0.1, 5.0);
-                apply_setting!(config, set, choice "matrix_direction", matrix_direction);
-                apply_setting!(config, set, parse_clamp "matrix_min_length", matrix_min_length, 2, 64);
-                apply_setting!(config, set, parse_clamp "matrix_max_length", matrix_max_length, 2, 64);
-
-                apply_setting!(config, set, bool "monitor_cpu", monitor_cpu);
-                apply_setting!(config, set, bool "monitor_gpu", monitor_gpu);
-                apply_setting!(config, set, bool "monitor_mem", monitor_mem);
-                apply_setting!(config, set, bool "monitor_term", monitor_term);
-                apply_setting!(config, set, bool "monitor_divider", monitor_divider);
-                apply_setting!(config, set, bool "monitor_bar", monitor_bar);
-                apply_setting!(config, set, bool "monitor_icons", monitor_icons);
-                apply_setting!(config, set, choice "monitor_cpu_style", monitor_cpu_style);
-                apply_setting!(config, set, choice "monitor_gpu_style", monitor_gpu_style);
-                apply_setting!(config, set, choice "monitor_mem_style", monitor_mem_style);
-                apply_setting!(config, set, choice "monitor_bar_style", monitor_bar_style);
-                apply_setting!(config, set, parse_clamp "monitor_bar_width", monitor_bar_width, 4, 16);
-
-                apply_setting!(config, set, bool "clock_date", clock_date);
-                apply_setting!(config, set, choice "clock_date_style", clock_date_style);
-                apply_setting!(config, set, choice "clock_mode", clock_mode);
-                apply_setting!(config, set, choice "clock_position", clock_position);
-                apply_setting!(config, set, choice "clock_format", clock_format);
-                apply_setting!(config, set, bool "clock_seconds", clock_seconds);
-
-                apply_setting!(config, set, bool "macrostats_icons", macrostats_icons);
-                apply_setting!(config, set, bool "macrostats_edit_name", macrostats_edit_name);
-                apply_setting!(config, set, bool "macrostats_edit_err", macrostats_edit_err);
-                apply_setting!(config, set, choice "macrostats_edit_err_style", macrostats_edit_err_style);
-                apply_setting!(config, set, bool "macrostats_edit_created", macrostats_edit_created);
-                apply_setting!(config, set, bool "macrostats_edit_lines", macrostats_edit_lines);
-                apply_setting!(config, set, bool "macrostats_edit_code", macrostats_edit_code);
-                apply_setting!(config, set, bool "macrostats_run_name", macrostats_run_name);
-                apply_setting!(config, set, bool "macrostats_run_elapsed", macrostats_run_elapsed);
-                apply_setting!(config, set, bool "macrostats_run_cpu", macrostats_run_cpu);
-                apply_setting!(config, set, bool "macrostats_lib_name", macrostats_lib_name);
-                apply_setting!(config, set, bool "macrostats_lib_created", macrostats_lib_created);
-                apply_setting!(config, set, bool "macrostats_lib_size", macrostats_lib_size);
-                apply_setting!(config, set, bool "macrostats_lib_status", macrostats_lib_status);
-                apply_setting!(config, set, parse_clamp "macrostats_err_chart_len", macrostats_err_chart_len, 4, 16);
-                apply_setting!(config, set, bool "macrostats_err_chart_num", macrostats_err_chart_num);
 
                 apply_setting!(config, set, bool "double_q_exit", double_q_exit);
 
@@ -1522,8 +991,71 @@ pub fn settings_modal(
                 apply_setting!(config, set, char "bind_lib_move_down", bind_lib_move_down);
                 apply_setting!(config, set, char "bind_lib_move_out", bind_lib_move_out);
                 apply_setting!(config, set, char "bind_lib_move_in", bind_lib_move_in);
+
+                if !set.key.is_empty() {
+                    if let Some(s_def) = find_setting_def(set.key) {
+                        match (&s_def.kind, &set.kind) {
+                            (SettingKind::Bool(_), SettingType::Choice(opts, idx)) => {
+                                config.set_widget_value(
+                                    set.key,
+                                    WidgetValue::Bool(opts[*idx] == "true"),
+                                );
+                            }
+                            (SettingKind::Choice { .. }, SettingType::Choice(opts, idx)) => {
+                                config.set_widget_value(
+                                    set.key,
+                                    WidgetValue::String(opts[*idx].clone()),
+                                );
+                            }
+                            (
+                                SettingKind::IntChoice { options, .. },
+                                SettingType::Choice(_, idx),
+                            ) => {
+                                config.set_widget_value(set.key, WidgetValue::Int(options[*idx]));
+                            }
+                            (
+                                SettingKind::Int { min, max, .. },
+                                SettingType::Custom { value, .. },
+                            ) => {
+                                if let Ok(v) = value.parse::<usize>() {
+                                    config.set_widget_value(
+                                        set.key,
+                                        WidgetValue::Int(v.clamp(*min, *max)),
+                                    );
+                                }
+                            }
+                            (
+                                SettingKind::Float { min, max, .. },
+                                SettingType::Custom { value, .. },
+                            ) => {
+                                if let Ok(v) = value.parse::<f32>() {
+                                    if v.is_finite() {
+                                        config.set_widget_value(
+                                            set.key,
+                                            WidgetValue::Float(v.clamp(*min, *max)),
+                                        );
+                                    }
+                                }
+                            }
+                            (SettingKind::Text { .. }, SettingType::Custom { value, .. }) => {
+                                config
+                                    .set_widget_value(set.key, WidgetValue::String(value.clone()));
+                            }
+                            (SettingKind::Char { .. }, SettingType::Custom { value, .. }) => {
+                                if let Some(c) = value.chars().next() {
+                                    config.set_widget_value(
+                                        set.key,
+                                        WidgetValue::String(c.to_ascii_lowercase().to_string()),
+                                    );
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
             }
         }
+        config.bump_version();
     };
 
     loop {
@@ -1545,43 +1077,11 @@ pub fn settings_modal(
         }
 
         let mut bg_dirty = false;
-        if config.deck {
-            if config.deck_mode == "keyvis" {
-                if main_view.keyvis.tick(
-                    config.keyvis_gravity,
-                    config.keyvis_steps,
-                    config.keyvis_tension,
-                ) {
-                    main_view.refresh_static_boxes(config);
-                    bg_dirty = true;
-                }
-            } else if config.deck_mode == "monitor" {
-                if main_view.monitor.tick(current_w, current_h) {
-                    main_view.refresh_static_boxes(config);
-                    bg_dirty = true;
-                }
-            } else if config.deck_mode == "clock" {
-                if main_view.clock.tick(current_w, current_h, config) {
-                    main_view.refresh_static_boxes(config);
-                    bg_dirty = true;
-                }
-            } else if config.deck_mode == "macrostats" {
-                let _ = main_view.monitor.tick(current_w, current_h);
-                let info = main_view.get_macrostats_info();
-                if main_view.macrostats.tick(&info) {
-                    main_view.refresh_static_boxes(config);
-                    bg_dirty = true;
-                }
-            } else if config.deck_mode == "matrix" {
-                if main_view.matrix.tick(
-                    main_view.deck_box.width,
-                    main_view.deck_box.height,
-                    config,
-                ) {
-                    main_view.refresh_static_boxes(config);
-                    bg_dirty = true;
-                }
+        if current_w >= main_view.min_w && current_h >= main_view.min_h {
+            if current_w != main_view.term_w || current_h != main_view.term_h {
+                main_view.resize(current_w, current_h, config);
             }
+            bg_dirty = main_view.tick_deck(&Key::None, config);
         }
 
         if dirty || bg_dirty {
@@ -1764,7 +1264,10 @@ pub fn settings_modal(
             {
                 let is_selected = i == current_det_sel;
 
-                let is_action = matches!(setting.kind, SettingType::Action);
+                let is_action = matches!(
+                    setting.kind,
+                    SettingType::Action | SettingType::ResetWidget(..)
+                );
 
                 let (mut fg_color, mut bg_color) = if is_selected && det_active {
                     (
@@ -1801,19 +1304,12 @@ pub fn settings_modal(
                 };
                 let pad_cho_l = " ".repeat(cho_l.chars().count());
 
-                let (cus_l, cus_r) = match config.setting_indicator_custom.as_str() {
-                    "classic" => ("» ", " «"),
-                    "none" => ("  ", "  "),
-                    _ => ("❯ ", " ❮"),
-                };
-                let pad_cus_l = " ".repeat(cus_l.chars().count());
-
                 let mut cursor_char_idx: Option<usize> = None;
                 let mut is_fancy_bool = false;
                 let mut bool_val = false;
 
                 let mut text = match &setting.kind {
-                    SettingType::Action => setting.name.to_string(),
+                    SettingType::Action | SettingType::ResetWidget(..) => setting.name.to_string(),
                     _ => {
                         let val_str = match &setting.kind {
                             SettingType::Choice(opts, idx) => {
@@ -1842,7 +1338,28 @@ pub fn settings_modal(
                                     format!("{}{}", pad_cho_l, disp_val)
                                 }
                             }
-                            SettingType::Custom { value, .. } => {
+                            SettingType::Custom {
+                                value, validation, ..
+                            } => {
+                                let (cus_l, cus_r) = match validation {
+                                    CustomType::IntRange(_, _) => {
+                                        match config.setting_indicator_int.as_str() {
+                                            "classic" => ("• ", " •"),
+                                            "none" => ("  ", "  "),
+                                            _ => ("◆ ", " ◆"),
+                                        }
+                                    }
+                                    CustomType::FloatRange(_, _) => {
+                                        match config.setting_indicator_float.as_str() {
+                                            "classic" => ("◦ ", " ◦"),
+                                            "none" => ("  ", "  "),
+                                            _ => ("◇ ", " ◇"),
+                                        }
+                                    }
+                                    _ => (cho_l, cho_r),
+                                };
+                                let pad_cus_l = " ".repeat(cus_l.chars().count());
+
                                 if edit_mode && is_selected && det_active {
                                     let cursor_buffer = edit_buffer.clone();
 
@@ -1931,8 +1448,6 @@ pub fn settings_modal(
 
                                     if config.settings_style == "inline" {
                                         format!("{}{}", display_buffer, suffix)
-                                    } else if config.settings_style == "aligned" {
-                                        format!("{}{}{}", val_prefix, display_buffer, suffix)
                                     } else {
                                         format!("{}{}{}", val_prefix, display_buffer, suffix)
                                     }
@@ -1954,7 +1469,7 @@ pub fn settings_modal(
                                     }
                                 }
                             }
-                            SettingType::Action => unreachable!(),
+                            SettingType::Action | SettingType::ResetWidget(..) => unreachable!(),
                         };
 
                         let name_str = format!("{}:", setting.name);
@@ -2087,10 +1602,8 @@ pub fn settings_modal(
         let mut needs_ui_refresh = false;
 
         let key = terminal.read_key(Duration::from_millis(16));
-        if key != Key::None && config.deck && config.deck_mode == "keyvis" {
-            main_view
-                .keyvis
-                .push_key(&key, config.keyvis_force, config.keyvis_spread);
+        if key != Key::None {
+            main_view.handle_deck_key(&key, config);
         }
 
         if key != Key::None && key != Key::Char('q') {
@@ -2135,8 +1648,10 @@ pub fn settings_modal(
                                 }
                                 CustomType::FloatRange(min, max) => {
                                     if let Ok(v) = edit_buffer.parse::<f32>() {
-                                        edit_buffer = v.clamp(*min, *max).to_string();
-                                        do_apply = true;
+                                        if v.is_finite() {
+                                            edit_buffer = v.clamp(*min, *max).to_string();
+                                            do_apply = true;
+                                        }
                                     }
                                 }
                                 CustomType::Gradient => {
@@ -2445,6 +1960,46 @@ pub fn settings_modal(
                                     edit_buffer = value.clone();
                                     edit_cursor = edit_buffer.chars().count();
                                 }
+                                SettingType::ResetWidget(widget_id, category_name) => {
+                                    let widget_id = *widget_id;
+                                    let msg = format!(
+                                        "Reset {} settings to default\n\nAre you sure?",
+                                        category_name
+                                    );
+                                    let result = crate::error::warning_box(
+                                        terminal,
+                                        canvas,
+                                        &msg,
+                                        &["CANCEL", "CONFIRM"],
+                                        0,
+                                        0,
+                                        main_view.min_w,
+                                        main_view.min_h,
+                                        config.get_border(),
+                                        main_view.theme.warning_color.clone(),
+                                        |cvs, w, h, k| {
+                                            main_view.draw_background(cvs, w, h, k, config)
+                                        },
+                                    );
+
+                                    if result == crate::PanelResult::Ok(1) {
+                                        config.reset_widget(widget_id);
+                                        config.save();
+
+                                        let current_theme_idx = themes
+                                            .iter()
+                                            .position(|t| t == &config.theme)
+                                            .unwrap_or(0);
+                                        categories =
+                                            build_categories(config, &themes, current_theme_idx);
+                                        if cat_selected >= categories.len() {
+                                            cat_selected = categories.len().saturating_sub(1);
+                                        }
+                                        det_selected.resize(categories.len(), 0);
+                                        det_scroll.resize(categories.len(), 0);
+                                        needs_ui_refresh = true;
+                                    }
+                                }
                                 SettingType::Action => {
                                     let (msg, action_type) = match setting.key {
                                         "reset_config" => {
@@ -2477,20 +2032,6 @@ pub fn settings_modal(
                                         "reset_editor" => {
                                             ("Reset editor settings to default\n\nAre you sure?", 8)
                                         }
-                                        "reset_keyvis" => {
-                                            ("Reset Keyvis settings to default\n\nAre you sure?", 9)
-                                        }
-                                        "reset_monitor" => (
-                                            "Reset Monitor settings to default\n\nAre you sure?",
-                                            10,
-                                        ),
-                                        "reset_clock" => {
-                                            ("Reset Clock settings to default\n\nAre you sure?", 11)
-                                        }
-                                        "reset_macrostats" => (
-                                            "Reset Macrostats settings to default\n\nAre you sure?",
-                                            12,
-                                        ),
                                         "reset_library" => (
                                             "Reset library settings to default\n\nAre you sure?",
                                             13,
@@ -2498,10 +2039,6 @@ pub fn settings_modal(
                                         "reset_settings_menu" => (
                                             "Reset settings menu configuration to default\n\nAre you sure?",
                                             14,
-                                        ),
-                                        "reset_matrix" => (
-                                            "Reset Matrix settings to default\n\nAre you sure?",
-                                            15,
                                         ),
                                         _ => ("", 99),
                                     };
@@ -2570,20 +2107,10 @@ pub fn settings_modal(
                                             crate::lib::reset_macrodata();
                                         } else if action_type == 8 {
                                             config.reset_editor();
-                                        } else if action_type == 9 {
-                                            config.reset_keyvis();
-                                        } else if action_type == 10 {
-                                            config.reset_monitor();
-                                        } else if action_type == 11 {
-                                            config.reset_clock();
-                                        } else if action_type == 12 {
-                                            config.reset_macrostats();
                                         } else if action_type == 13 {
                                             config.reset_library();
                                         } else if action_type == 14 {
                                             config.reset_settings_menu();
-                                        } else if action_type == 15 {
-                                            config.reset_matrix();
                                         }
                                         config.save();
 

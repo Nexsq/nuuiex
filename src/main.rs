@@ -212,50 +212,7 @@ fn main() {
 
         main_view.update_macro_focus(true);
 
-        let mut anim_dirty = false;
-        if config.deck {
-            if config.deck_mode == "keyvis" {
-                if key != Key::None {
-                    main_view
-                        .keyvis
-                        .push_key(&key, config.keyvis_force, config.keyvis_spread);
-                }
-                if main_view.keyvis.tick(
-                    config.keyvis_gravity,
-                    config.keyvis_steps,
-                    config.keyvis_tension,
-                ) {
-                    main_view.refresh_static_boxes(&config);
-                    anim_dirty = true;
-                }
-            } else if config.deck_mode == "monitor" {
-                if main_view.monitor.tick(term_w, term_h) {
-                    main_view.refresh_static_boxes(&config);
-                    anim_dirty = true;
-                }
-            } else if config.deck_mode == "clock" {
-                if main_view.clock.tick(term_w, term_h, &config) {
-                    main_view.refresh_static_boxes(&config);
-                    anim_dirty = true;
-                }
-            } else if config.deck_mode == "macrostats" {
-                let _ = main_view.monitor.tick(term_w, term_h);
-                let info = main_view.get_macrostats_info();
-                if main_view.macrostats.tick(&info) {
-                    main_view.refresh_static_boxes(&config);
-                    anim_dirty = true;
-                }
-            } else if config.deck_mode == "matrix" {
-                if main_view.matrix.tick(
-                    main_view.deck_box.width,
-                    main_view.deck_box.height,
-                    &config,
-                ) {
-                    main_view.refresh_static_boxes(&config);
-                    anim_dirty = true;
-                }
-            }
-        }
+        let mut anim_dirty = main_view.tick_deck(&key, &config);
 
         for i in 0..6 {
             if !main_view.editors[i].is_editing && main_view.editors[i].is_waiting_for_input {

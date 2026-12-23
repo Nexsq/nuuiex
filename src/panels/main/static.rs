@@ -1,5 +1,10 @@
 use super::layout::TABS_W;
-use crate::{Box, Color, Gradient, Modifier, Style, conf::Config, theme::themecore::Theme};
+use crate::{
+    Box, Color, Gradient, Modifier, Style,
+    conf::Config,
+    panels::widgets::{DeckWidget, WidgetCtx},
+    theme::themecore::Theme,
+};
 
 pub fn refresh_tabs(
     theme: &Theme,
@@ -142,20 +147,8 @@ pub fn refresh_title(theme: &Theme, config: &Config, term_w: u16) -> Box {
     title_box
 }
 
-pub fn refresh_deck(
-    term_w: u16,
-    term_h: u16,
-    deck_h: u16,
-    theme: &Theme,
-    config: &Config,
-    keyvis: &crate::panels::widgets::keyvis::KeyvisState,
-    monitor: &crate::panels::widgets::monitor::MonitorState,
-    clock: &crate::panels::widgets::clock::ClockState,
-    macrostats: &crate::panels::widgets::macrostats::MacrostatsState,
-    matrix: &crate::panels::widgets::matrix::MatrixState,
-    macro_info: &crate::panels::widgets::macrostats::MacroInfo,
-) -> Box {
-    if !config.deck || config.deck_mode == "title" {
+pub fn refresh_deck(deck_h: u16, widget: Option<&dyn DeckWidget>, ctx: &WidgetCtx) -> Box {
+    if !ctx.config.deck || ctx.config.deck_mode == "title" {
         return Box::new(
             0,
             0,
@@ -167,41 +160,18 @@ pub fn refresh_deck(
         );
     }
 
-    let border = crate::Border::None;
-
     let mut deck_box = Box::new(
-        term_w.saturating_sub(TABS_W + config.lib_width as u16 - 1),
+        ctx.deck_w,
         deck_h,
         0,
-        border,
-        theme.deck_box.clone(),
+        crate::Border::None,
+        ctx.theme.deck_box.clone(),
         Gradient::Solid(Color::None),
         Modifier::None,
     );
 
-    if config.deck_mode == "monitor" {
-        crate::panels::widgets::monitor::draw(
-            monitor,
-            &mut deck_box,
-            config,
-            theme,
-            term_w,
-            term_h,
-        );
-    } else if config.deck_mode == "clock" {
-        crate::panels::widgets::clock::draw(clock, &mut deck_box, config, theme);
-    } else if config.deck_mode == "macrostats" {
-        crate::panels::widgets::macrostats::draw(
-            macrostats,
-            macro_info,
-            &mut deck_box,
-            config,
-            theme,
-        );
-    } else if config.deck_mode == "matrix" {
-        crate::panels::widgets::matrix::draw(matrix, &mut deck_box, config, theme);
-    } else {
-        crate::panels::widgets::keyvis::draw(keyvis, &mut deck_box, config, theme);
+    if let Some(w) = widget {
+        w.draw(&mut deck_box, ctx);
     }
 
     deck_box

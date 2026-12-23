@@ -1,13 +1,23 @@
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::panels::widgets::{WidgetValue, find_descriptor, find_setting_def, registry};
 
 const DEFAULT_CONFIG: &str = include_str!("template.conf");
+static NEXT_CONFIG_VERSION: AtomicU64 = AtomicU64::new(1);
+
+fn next_version() -> u64 {
+    NEXT_CONFIG_VERSION.fetch_add(1, Ordering::Relaxed)
+}
 
 #[derive(Debug, Clone)]
 pub struct Config {
     pub settings_style: String,
     pub setting_indicator_choice: String,
-    pub setting_indicator_custom: String,
+    pub setting_indicator_int: String,
+    pub setting_indicator_float: String,
     pub fancy_bools: bool,
     pub indicator_style: String,
     pub border_style: String,
@@ -26,60 +36,6 @@ pub struct Config {
     pub scrollbar_horizontal: bool,
     pub scrollbar_horizontal_mode: String,
     pub scrollbar_horizontal_style: String,
-
-    pub keyvis_width: usize,
-    pub keyvis_height: usize,
-    pub keyvis_steps: usize,
-    pub keyvis_spread: usize,
-    pub keyvis_force: f32,
-    pub keyvis_gravity: f32,
-    pub keyvis_tension: f32,
-    pub keyvis_base: bool,
-
-    pub matrix_height: usize,
-    pub matrix_density: usize,
-    pub matrix_dim_ratio: usize,
-    pub matrix_speed: f32,
-    pub matrix_direction: String,
-    pub matrix_min_length: usize,
-    pub matrix_max_length: usize,
-
-    pub monitor_cpu: bool,
-    pub monitor_gpu: bool,
-    pub monitor_mem: bool,
-    pub monitor_term: bool,
-    pub monitor_divider: bool,
-    pub monitor_bar: bool,
-    pub monitor_icons: bool,
-    pub monitor_cpu_style: String,
-    pub monitor_gpu_style: String,
-    pub monitor_mem_style: String,
-    pub monitor_bar_style: String,
-    pub monitor_bar_width: usize,
-
-    pub clock_date: bool,
-    pub clock_date_style: String,
-    pub clock_mode: String,
-    pub clock_position: String,
-    pub clock_format: String,
-    pub clock_seconds: bool,
-
-    pub macrostats_icons: bool,
-    pub macrostats_edit_name: bool,
-    pub macrostats_edit_err: bool,
-    pub macrostats_edit_err_style: String,
-    pub macrostats_edit_created: bool,
-    pub macrostats_edit_lines: bool,
-    pub macrostats_edit_code: bool,
-    pub macrostats_run_name: bool,
-    pub macrostats_run_elapsed: bool,
-    pub macrostats_run_cpu: bool,
-    pub macrostats_lib_name: bool,
-    pub macrostats_lib_created: bool,
-    pub macrostats_lib_size: bool,
-    pub macrostats_lib_status: bool,
-    pub macrostats_err_chart_len: usize,
-    pub macrostats_err_chart_num: bool,
 
     pub double_q_exit: bool,
 
@@ -118,6 +74,9 @@ pub struct Config {
     pub bind_lib_move_down: char,
     pub bind_lib_move_out: char,
     pub bind_lib_move_in: char,
+
+    pub widget_settings: HashMap<String, WidgetValue>,
+    pub version: u64,
 }
 
 impl Default for Config {
@@ -125,7 +84,8 @@ impl Default for Config {
         let mut config = Self {
             settings_style: String::new(),
             setting_indicator_choice: String::new(),
-            setting_indicator_custom: String::new(),
+            setting_indicator_int: String::new(),
+            setting_indicator_float: String::new(),
             fancy_bools: false,
             indicator_style: String::new(),
             border_style: String::new(),
@@ -144,60 +104,6 @@ impl Default for Config {
             scrollbar_horizontal: false,
             scrollbar_horizontal_mode: String::new(),
             scrollbar_horizontal_style: String::new(),
-
-            keyvis_width: 0,
-            keyvis_height: 0,
-            keyvis_steps: 0,
-            keyvis_spread: 0,
-            keyvis_force: 0.0,
-            keyvis_gravity: 0.0,
-            keyvis_tension: 0.0,
-            keyvis_base: false,
-
-            matrix_height: 0,
-            matrix_density: 0,
-            matrix_dim_ratio: 0,
-            matrix_speed: 0.0,
-            matrix_direction: String::new(),
-            matrix_min_length: 0,
-            matrix_max_length: 0,
-
-            monitor_cpu: false,
-            monitor_gpu: false,
-            monitor_mem: false,
-            monitor_term: false,
-            monitor_divider: false,
-            monitor_bar: false,
-            monitor_icons: false,
-            monitor_cpu_style: String::new(),
-            monitor_gpu_style: String::new(),
-            monitor_mem_style: String::new(),
-            monitor_bar_style: String::new(),
-            monitor_bar_width: 0,
-
-            clock_date: false,
-            clock_date_style: String::new(),
-            clock_mode: String::new(),
-            clock_position: String::new(),
-            clock_format: String::new(),
-            clock_seconds: false,
-
-            macrostats_icons: false,
-            macrostats_edit_name: false,
-            macrostats_edit_err: false,
-            macrostats_edit_err_style: String::new(),
-            macrostats_edit_created: false,
-            macrostats_edit_lines: false,
-            macrostats_edit_code: false,
-            macrostats_run_name: false,
-            macrostats_run_elapsed: false,
-            macrostats_run_cpu: false,
-            macrostats_lib_name: false,
-            macrostats_lib_created: false,
-            macrostats_lib_size: false,
-            macrostats_lib_status: false,
-            macrostats_err_chart_len: 0,
-            macrostats_err_chart_num: false,
 
             double_q_exit: false,
 
@@ -236,7 +142,11 @@ impl Default for Config {
             bind_lib_move_down: '\0',
             bind_lib_move_out: '\0',
             bind_lib_move_in: '\0',
+
+            widget_settings: HashMap::new(),
+            version: next_version(),
         };
+        config.init_widget_defaults();
         config.parse_str(DEFAULT_CONFIG).unwrap();
         config
     }
@@ -248,6 +158,62 @@ impl Config {
             "round" => crate::Border::Rounded,
             "heavy" => crate::Border::Heavy,
             _ => crate::Border::Light,
+        }
+    }
+
+    pub fn bump_version(&mut self) {
+        self.version = next_version();
+    }
+
+    fn init_widget_defaults(&mut self) {
+        for desc in registry() {
+            for def in desc.settings {
+                self.widget_settings
+                    .insert(def.key.to_string(), def.kind.default_value());
+            }
+        }
+    }
+
+    pub fn widget_bool(&self, key: &str, default: bool) -> bool {
+        match self.widget_settings.get(key) {
+            Some(WidgetValue::Bool(b)) => *b,
+            _ => default,
+        }
+    }
+
+    pub fn widget_int(&self, key: &str, default: usize) -> usize {
+        match self.widget_settings.get(key) {
+            Some(WidgetValue::Int(v)) => *v,
+            _ => default,
+        }
+    }
+
+    pub fn widget_float(&self, key: &str, default: f32) -> f32 {
+        match self.widget_settings.get(key) {
+            Some(WidgetValue::Float(v)) => *v,
+            _ => default,
+        }
+    }
+
+    pub fn widget_str<'a>(&'a self, key: &str, default: &'a str) -> &'a str {
+        match self.widget_settings.get(key) {
+            Some(WidgetValue::String(s)) => s.as_str(),
+            _ => default,
+        }
+    }
+
+    pub fn set_widget_value(&mut self, key: &str, val: WidgetValue) {
+        self.widget_settings.insert(key.to_string(), val);
+        self.version = next_version();
+    }
+
+    pub fn reset_widget(&mut self, widget_id: &str) {
+        if let Some(desc) = find_descriptor(widget_id) {
+            for def in desc.settings {
+                self.widget_settings
+                    .insert(def.key.to_string(), def.kind.default_value());
+            }
+            self.version = next_version();
         }
     }
 
@@ -268,7 +234,8 @@ impl Config {
                 match key {
                     "settings_style" => self.settings_style = val.to_string(),
                     "setting_indicator_choice" => self.setting_indicator_choice = val.to_string(),
-                    "setting_indicator_custom" => self.setting_indicator_custom = val.to_string(),
+                    "setting_indicator_int" => self.setting_indicator_int = val.to_string(),
+                    "setting_indicator_float" => self.setting_indicator_float = val.to_string(),
                     "fancy_bools" => self.fancy_bools = val.parse().unwrap_or(self.fancy_bools),
                     "indicator_style" => self.indicator_style = val.to_string(),
                     "border_style" => self.border_style = val.to_string(),
@@ -297,140 +264,6 @@ impl Config {
                     "scrollbar_horizontal_mode" => self.scrollbar_horizontal_mode = val.to_string(),
                     "scrollbar_horizontal_style" => {
                         self.scrollbar_horizontal_style = val.to_string()
-                    }
-
-                    "keyvis_width" => {
-                        self.keyvis_width = val.parse().unwrap_or(self.keyvis_width).clamp(1, 1024)
-                    }
-                    "keyvis_height" => {
-                        self.keyvis_height = val.parse().unwrap_or(self.keyvis_height).clamp(2, 32)
-                    }
-                    "keyvis_steps" => {
-                        self.keyvis_steps = val.parse().unwrap_or(self.keyvis_steps).clamp(1, 4)
-                    }
-                    "keyvis_spread" => {
-                        self.keyvis_spread = val.parse().unwrap_or(self.keyvis_spread).clamp(2, 32)
-                    }
-                    "keyvis_force" => {
-                        self.keyvis_force = val.parse().unwrap_or(self.keyvis_force).clamp(0.1, 1.0)
-                    }
-                    "keyvis_gravity" => {
-                        self.keyvis_gravity =
-                            val.parse().unwrap_or(self.keyvis_gravity).clamp(0.1, 1.0)
-                    }
-                    "keyvis_tension" => {
-                        self.keyvis_tension =
-                            val.parse().unwrap_or(self.keyvis_tension).clamp(0.1, 1.0)
-                    }
-                    "keyvis_base" => self.keyvis_base = val.parse().unwrap_or(self.keyvis_base),
-
-                    "matrix_height" => {
-                        self.matrix_height = val.parse().unwrap_or(self.matrix_height).clamp(2, 32)
-                    }
-                    "matrix_density" => {
-                        self.matrix_density =
-                            val.parse().unwrap_or(self.matrix_density).clamp(1, 200)
-                    }
-                    "matrix_dim_ratio" => {
-                        self.matrix_dim_ratio =
-                            val.parse().unwrap_or(self.matrix_dim_ratio).clamp(0, 100)
-                    }
-                    "matrix_speed" => {
-                        self.matrix_speed = val.parse().unwrap_or(self.matrix_speed).clamp(0.1, 5.0)
-                    }
-                    "matrix_direction" => self.matrix_direction = val.to_string(),
-                    "matrix_min_length" => {
-                        self.matrix_min_length =
-                            val.parse().unwrap_or(self.matrix_min_length).clamp(2, 64)
-                    }
-                    "matrix_max_length" => {
-                        self.matrix_max_length =
-                            val.parse().unwrap_or(self.matrix_max_length).clamp(2, 64)
-                    }
-
-                    "monitor_cpu" => self.monitor_cpu = val.parse().unwrap_or(self.monitor_cpu),
-                    "monitor_gpu" => self.monitor_gpu = val.parse().unwrap_or(self.monitor_gpu),
-                    "monitor_mem" => self.monitor_mem = val.parse().unwrap_or(self.monitor_mem),
-                    "monitor_term" => self.monitor_term = val.parse().unwrap_or(self.monitor_term),
-                    "monitor_divider" => {
-                        self.monitor_divider = val.parse().unwrap_or(self.monitor_divider)
-                    }
-                    "monitor_bar" => self.monitor_bar = val.parse().unwrap_or(self.monitor_bar),
-                    "monitor_icons" => {
-                        self.monitor_icons = val.parse().unwrap_or(self.monitor_icons)
-                    }
-                    "monitor_cpu_style" => self.monitor_cpu_style = val.to_string(),
-                    "monitor_gpu_style" => self.monitor_gpu_style = val.to_string(),
-                    "monitor_mem_style" => self.monitor_mem_style = val.to_string(),
-                    "monitor_bar_style" => self.monitor_bar_style = val.to_string(),
-                    "monitor_bar_width" => {
-                        self.monitor_bar_width =
-                            val.parse().unwrap_or(self.monitor_bar_width).clamp(4, 16)
-                    }
-
-                    "clock_date" => self.clock_date = val.parse().unwrap_or(self.clock_date),
-                    "clock_date_style" => self.clock_date_style = val.to_string(),
-                    "clock_mode" => self.clock_mode = val.to_string(),
-                    "clock_position" => self.clock_position = val.to_string(),
-                    "clock_format" => self.clock_format = val.to_string(),
-                    "clock_seconds" => {
-                        self.clock_seconds = val.parse().unwrap_or(self.clock_seconds)
-                    }
-
-                    "macrostats_icons" => {
-                        self.macrostats_icons = val.parse().unwrap_or(self.macrostats_icons)
-                    }
-                    "macrostats_edit_name" => {
-                        self.macrostats_edit_name = val.parse().unwrap_or(self.macrostats_edit_name)
-                    }
-                    "macrostats_edit_err" => {
-                        self.macrostats_edit_err = val.parse().unwrap_or(self.macrostats_edit_err)
-                    }
-                    "macrostats_edit_err_style" => self.macrostats_edit_err_style = val.to_string(),
-                    "macrostats_edit_created" => {
-                        self.macrostats_edit_created =
-                            val.parse().unwrap_or(self.macrostats_edit_created)
-                    }
-                    "macrostats_edit_lines" => {
-                        self.macrostats_edit_lines =
-                            val.parse().unwrap_or(self.macrostats_edit_lines)
-                    }
-                    "macrostats_edit_code" => {
-                        self.macrostats_edit_code = val.parse().unwrap_or(self.macrostats_edit_code)
-                    }
-                    "macrostats_run_name" => {
-                        self.macrostats_run_name = val.parse().unwrap_or(self.macrostats_run_name)
-                    }
-                    "macrostats_run_elapsed" => {
-                        self.macrostats_run_elapsed =
-                            val.parse().unwrap_or(self.macrostats_run_elapsed)
-                    }
-                    "macrostats_run_cpu" => {
-                        self.macrostats_run_cpu = val.parse().unwrap_or(self.macrostats_run_cpu)
-                    }
-                    "macrostats_lib_name" => {
-                        self.macrostats_lib_name = val.parse().unwrap_or(self.macrostats_lib_name)
-                    }
-                    "macrostats_lib_created" => {
-                        self.macrostats_lib_created =
-                            val.parse().unwrap_or(self.macrostats_lib_created)
-                    }
-                    "macrostats_lib_size" => {
-                        self.macrostats_lib_size = val.parse().unwrap_or(self.macrostats_lib_size)
-                    }
-                    "macrostats_lib_status" => {
-                        self.macrostats_lib_status =
-                            val.parse().unwrap_or(self.macrostats_lib_status)
-                    }
-                    "macrostats_err_chart_len" => {
-                        self.macrostats_err_chart_len = val
-                            .parse()
-                            .unwrap_or(self.macrostats_err_chart_len)
-                            .clamp(4, 16)
-                    }
-                    "macrostats_err_chart_num" => {
-                        self.macrostats_err_chart_num =
-                            val.parse().unwrap_or(self.macrostats_err_chart_num)
                     }
 
                     "double_q_exit" => {
@@ -657,10 +490,17 @@ impl Config {
                             .unwrap_or(self.bind_lib_move_in)
                             .to_ascii_lowercase()
                     }
-                    _ => {}
+                    _ => {
+                        if let Some(def) = find_setting_def(key) {
+                            if let Some(wv) = def.kind.parse(val) {
+                                self.widget_settings.insert(key.to_string(), wv);
+                            }
+                        }
+                    }
                 }
             }
         }
+        self.version = next_version();
         Ok(())
     }
 
@@ -679,95 +519,31 @@ impl Config {
         self.scrollbar_horizontal = default.scrollbar_horizontal;
         self.scrollbar_horizontal_mode = default.scrollbar_horizontal_mode;
         self.scrollbar_horizontal_style = default.scrollbar_horizontal_style;
+        self.version = next_version();
     }
 
     pub fn reset_settings_menu(&mut self) {
         let default = Config::default();
         self.settings_style = default.settings_style;
         self.setting_indicator_choice = default.setting_indicator_choice;
-        self.setting_indicator_custom = default.setting_indicator_custom;
+        self.setting_indicator_int = default.setting_indicator_int;
+        self.setting_indicator_float = default.setting_indicator_float;
         self.fancy_bools = default.fancy_bools;
+        self.version = next_version();
     }
 
     pub fn reset_deck(&mut self) {
         let default = Config::default();
         self.deck = default.deck;
         self.deck_mode = default.deck_mode;
-    }
-
-    pub fn reset_keyvis(&mut self) {
-        let default = Config::default();
-        self.keyvis_width = default.keyvis_width;
-        self.keyvis_height = default.keyvis_height;
-        self.keyvis_steps = default.keyvis_steps;
-        self.keyvis_spread = default.keyvis_spread;
-        self.keyvis_force = default.keyvis_force;
-        self.keyvis_gravity = default.keyvis_gravity;
-        self.keyvis_tension = default.keyvis_tension;
-        self.keyvis_base = default.keyvis_base;
-    }
-
-    pub fn reset_matrix(&mut self) {
-        let default = Config::default();
-        self.matrix_height = default.matrix_height;
-        self.matrix_density = default.matrix_density;
-        self.matrix_dim_ratio = default.matrix_dim_ratio;
-        self.matrix_speed = default.matrix_speed;
-        self.matrix_direction = default.matrix_direction;
-        self.matrix_min_length = default.matrix_min_length;
-        self.matrix_max_length = default.matrix_max_length;
-    }
-
-    pub fn reset_monitor(&mut self) {
-        let default = Config::default();
-        self.monitor_cpu = default.monitor_cpu;
-        self.monitor_gpu = default.monitor_gpu;
-        self.monitor_mem = default.monitor_mem;
-        self.monitor_term = default.monitor_term;
-        self.monitor_divider = default.monitor_divider;
-        self.monitor_bar = default.monitor_bar;
-        self.monitor_icons = default.monitor_icons;
-        self.monitor_cpu_style = default.monitor_cpu_style;
-        self.monitor_gpu_style = default.monitor_gpu_style;
-        self.monitor_mem_style = default.monitor_mem_style;
-        self.monitor_bar_style = default.monitor_bar_style;
-        self.monitor_bar_width = default.monitor_bar_width;
-    }
-
-    pub fn reset_clock(&mut self) {
-        let default = Config::default();
-        self.clock_date = default.clock_date;
-        self.clock_date_style = default.clock_date_style;
-        self.clock_mode = default.clock_mode;
-        self.clock_position = default.clock_position;
-        self.clock_format = default.clock_format;
-        self.clock_seconds = default.clock_seconds;
-    }
-
-    pub fn reset_macrostats(&mut self) {
-        let default = Config::default();
-        self.macrostats_icons = default.macrostats_icons;
-        self.macrostats_edit_name = default.macrostats_edit_name;
-        self.macrostats_edit_err = default.macrostats_edit_err;
-        self.macrostats_edit_err_style = default.macrostats_edit_err_style;
-        self.macrostats_edit_created = default.macrostats_edit_created;
-        self.macrostats_edit_lines = default.macrostats_edit_lines;
-        self.macrostats_edit_code = default.macrostats_edit_code;
-        self.macrostats_run_name = default.macrostats_run_name;
-        self.macrostats_run_elapsed = default.macrostats_run_elapsed;
-        self.macrostats_run_cpu = default.macrostats_run_cpu;
-        self.macrostats_lib_name = default.macrostats_lib_name;
-        self.macrostats_lib_created = default.macrostats_lib_created;
-        self.macrostats_lib_size = default.macrostats_lib_size;
-        self.macrostats_lib_status = default.macrostats_lib_status;
-        self.macrostats_err_chart_len = default.macrostats_err_chart_len;
-        self.macrostats_err_chart_num = default.macrostats_err_chart_num;
+        self.version = next_version();
     }
 
     pub fn reset_library(&mut self) {
         let default = Config::default();
         self.lib_width = default.lib_width;
         self.lib_sorting = default.lib_sorting;
+        self.version = next_version();
     }
 
     pub fn reset_editor(&mut self) {
@@ -776,6 +552,7 @@ impl Config {
         self.edit_auto_indent = default.edit_auto_indent;
         self.edit_auto_bracket = default.edit_auto_bracket;
         self.edit_error_highlight = default.edit_error_highlight;
+        self.version = next_version();
     }
 
     pub fn reset_edit_keybinds(&mut self) {
@@ -801,6 +578,7 @@ impl Config {
         self.bind_edit_undo = default.bind_edit_undo;
         self.bind_edit_redo = default.bind_edit_redo;
         self.bind_edit_save = default.bind_edit_save;
+        self.version = next_version();
     }
 
     pub fn reset_lib_keybinds(&mut self) {
@@ -814,16 +592,11 @@ impl Config {
         self.bind_lib_move_down = default.bind_lib_move_down;
         self.bind_lib_move_out = default.bind_lib_move_out;
         self.bind_lib_move_in = default.bind_lib_move_in;
+        self.version = next_version();
     }
 
-    pub fn save(&self) {
-        let config_dir_base =
-            crate::get_config_dir().expect("Failed to locate the system configuration directory.");
-
-        let config_dir = config_dir_base.join("conf");
-        let config_file = config_dir.join("config.conf");
-
-        let mut output = String::with_capacity(DEFAULT_CONFIG.len() + 256);
+    pub fn serialize(&self) -> String {
+        let mut output = String::with_capacity(DEFAULT_CONFIG.len() + 2048);
 
         for line in DEFAULT_CONFIG.lines() {
             let trimmed = line.trim();
@@ -856,10 +629,16 @@ impl Config {
                         key_str, self.setting_indicator_choice, comment
                     )
                     .unwrap(),
-                    "setting_indicator_custom" => writeln!(
+                    "setting_indicator_int" => writeln!(
                         &mut output,
                         "{} = {}{}",
-                        key_str, self.setting_indicator_custom, comment
+                        key_str, self.setting_indicator_int, comment
+                    )
+                    .unwrap(),
+                    "setting_indicator_float" => writeln!(
+                        &mut output,
+                        "{} = {}{}",
+                        key_str, self.setting_indicator_float, comment
                     )
                     .unwrap(),
                     "fancy_bools" => {
@@ -897,7 +676,25 @@ impl Config {
                     }
                     "deck_mode" => {
                         writeln!(&mut output, "{} = {}{}", key_str, self.deck_mode, comment)
-                            .unwrap()
+                            .unwrap();
+                        for desc in registry() {
+                            if !desc.settings.is_empty() {
+                                output.push('\n');
+                                for def in desc.settings {
+                                    if let Some(val) = self.widget_settings.get(def.key) {
+                                        writeln!(&mut output, "{} = {}", def.key, val).unwrap();
+                                    } else {
+                                        writeln!(
+                                            &mut output,
+                                            "{} = {}",
+                                            def.key,
+                                            def.kind.default_value()
+                                        )
+                                        .unwrap();
+                                    }
+                                }
+                            }
+                        }
                     }
                     "show_caret" => {
                         writeln!(&mut output, "{} = {}{}", key_str, self.show_caret, comment)
@@ -944,291 +741,6 @@ impl Config {
                         &mut output,
                         "{} = {}{}",
                         key_str, self.scrollbar_horizontal_style, comment
-                    )
-                    .unwrap(),
-
-                    "keyvis_width" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.keyvis_width, comment
-                    )
-                    .unwrap(),
-                    "keyvis_height" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.keyvis_height, comment
-                    )
-                    .unwrap(),
-                    "keyvis_steps" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.keyvis_steps, comment
-                    )
-                    .unwrap(),
-                    "keyvis_spread" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.keyvis_spread, comment
-                    )
-                    .unwrap(),
-                    "keyvis_force" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.keyvis_force, comment
-                    )
-                    .unwrap(),
-                    "keyvis_gravity" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.keyvis_gravity, comment
-                    )
-                    .unwrap(),
-                    "keyvis_tension" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.keyvis_tension, comment
-                    )
-                    .unwrap(),
-                    "keyvis_base" => {
-                        writeln!(&mut output, "{} = {}{}", key_str, self.keyvis_base, comment)
-                            .unwrap()
-                    }
-
-                    "matrix_height" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.matrix_height, comment
-                    )
-                    .unwrap(),
-                    "matrix_density" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.matrix_density, comment
-                    )
-                    .unwrap(),
-                    "matrix_dim_ratio" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.matrix_dim_ratio, comment
-                    )
-                    .unwrap(),
-                    "matrix_speed" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.matrix_speed, comment
-                    )
-                    .unwrap(),
-                    "matrix_direction" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.matrix_direction, comment
-                    )
-                    .unwrap(),
-                    "matrix_min_length" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.matrix_min_length, comment
-                    )
-                    .unwrap(),
-                    "matrix_max_length" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.matrix_max_length, comment
-                    )
-                    .unwrap(),
-
-                    "monitor_cpu" => {
-                        writeln!(&mut output, "{} = {}{}", key_str, self.monitor_cpu, comment)
-                            .unwrap()
-                    }
-                    "monitor_gpu" => {
-                        writeln!(&mut output, "{} = {}{}", key_str, self.monitor_gpu, comment)
-                            .unwrap()
-                    }
-                    "monitor_mem" => {
-                        writeln!(&mut output, "{} = {}{}", key_str, self.monitor_mem, comment)
-                            .unwrap()
-                    }
-                    "monitor_term" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.monitor_term, comment
-                    )
-                    .unwrap(),
-                    "monitor_divider" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.monitor_divider, comment
-                    )
-                    .unwrap(),
-                    "monitor_bar" => {
-                        writeln!(&mut output, "{} = {}{}", key_str, self.monitor_bar, comment)
-                            .unwrap()
-                    }
-                    "monitor_icons" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.monitor_icons, comment
-                    )
-                    .unwrap(),
-                    "monitor_cpu_style" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.monitor_cpu_style, comment
-                    )
-                    .unwrap(),
-                    "monitor_gpu_style" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.monitor_gpu_style, comment
-                    )
-                    .unwrap(),
-                    "monitor_mem_style" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.monitor_mem_style, comment
-                    )
-                    .unwrap(),
-                    "monitor_bar_style" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.monitor_bar_style, comment
-                    )
-                    .unwrap(),
-                    "monitor_bar_width" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.monitor_bar_width, comment
-                    )
-                    .unwrap(),
-
-                    "clock_date" => {
-                        writeln!(&mut output, "{} = {}{}", key_str, self.clock_date, comment)
-                            .unwrap()
-                    }
-                    "clock_date_style" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.clock_date_style, comment
-                    )
-                    .unwrap(),
-                    "clock_mode" => {
-                        writeln!(&mut output, "{} = {}{}", key_str, self.clock_mode, comment)
-                            .unwrap()
-                    }
-                    "clock_position" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.clock_position, comment
-                    )
-                    .unwrap(),
-                    "clock_format" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.clock_format, comment
-                    )
-                    .unwrap(),
-                    "clock_seconds" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.clock_seconds, comment
-                    )
-                    .unwrap(),
-
-                    "macrostats_icons" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.macrostats_icons, comment
-                    )
-                    .unwrap(),
-                    "macrostats_edit_name" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.macrostats_edit_name, comment
-                    )
-                    .unwrap(),
-                    "macrostats_edit_err" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.macrostats_edit_err, comment
-                    )
-                    .unwrap(),
-                    "macrostats_edit_err_style" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.macrostats_edit_err_style, comment
-                    )
-                    .unwrap(),
-                    "macrostats_edit_created" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.macrostats_edit_created, comment
-                    )
-                    .unwrap(),
-                    "macrostats_edit_lines" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.macrostats_edit_lines, comment
-                    )
-                    .unwrap(),
-                    "macrostats_edit_code" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.macrostats_edit_code, comment
-                    )
-                    .unwrap(),
-                    "macrostats_run_name" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.macrostats_run_name, comment
-                    )
-                    .unwrap(),
-                    "macrostats_run_elapsed" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.macrostats_run_elapsed, comment
-                    )
-                    .unwrap(),
-                    "macrostats_run_cpu" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.macrostats_run_cpu, comment
-                    )
-                    .unwrap(),
-                    "macrostats_lib_name" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.macrostats_lib_name, comment
-                    )
-                    .unwrap(),
-                    "macrostats_lib_created" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.macrostats_lib_created, comment
-                    )
-                    .unwrap(),
-                    "macrostats_lib_size" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.macrostats_lib_size, comment
-                    )
-                    .unwrap(),
-                    "macrostats_lib_status" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.macrostats_lib_status, comment
-                    )
-                    .unwrap(),
-                    "macrostats_err_chart_len" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.macrostats_err_chart_len, comment
-                    )
-                    .unwrap(),
-                    "macrostats_err_chart_num" => writeln!(
-                        &mut output,
-                        "{} = {}{}",
-                        key_str, self.macrostats_err_chart_num, comment
                     )
                     .unwrap(),
 
@@ -1455,6 +967,18 @@ impl Config {
             }
         }
 
+        output
+    }
+
+    pub fn save(&self) {
+        let config_dir_base =
+            crate::get_config_dir().expect("Failed to locate the system configuration directory.");
+
+        let config_dir = config_dir_base.join("conf");
+        let config_file = config_dir.join("config.conf");
+
+        let output = self.serialize();
+
         if !config_dir.exists() {
             let _ = fs::create_dir_all(&config_dir);
         }
@@ -1474,7 +998,7 @@ pub fn init() -> Result<Config, String> {
     }
 
     if !config_file.exists() {
-        fs::write(&config_file, DEFAULT_CONFIG)
+        fs::write(&config_file, Config::default().serialize())
             .map_err(|e| format!("Failed to write default config file: {}", e))?;
     }
 
@@ -1499,7 +1023,7 @@ pub fn reset_to_default() -> Result<(), String> {
             .map_err(|e| format!("Failed to create config directory: {}", e))?;
     }
 
-    fs::write(&config_file, DEFAULT_CONFIG)
+    fs::write(&config_file, Config::default().serialize())
         .map_err(|e| format!("Failed to write default config file: {}", e))?;
 
     Ok(())
