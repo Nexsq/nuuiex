@@ -2,13 +2,19 @@ pub mod layout;
 pub mod list;
 pub mod r#static;
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Instant;
 
 use crate::{
-    Border, Box, Canvas, Color, Gradient, Key, Modifier, conf::Config, editor::Editor,
-    lib::MacroNode, theme::themecore::Theme,
+    Border, Box, Canvas, Color, Gradient, Key, Modifier,
+    conf::Config,
+    editor::Editor,
+    lib::MacroNode,
+    panels::widgets::{DeckManager, MacroCtx, WidgetCtx},
+    theme::themecore::Theme,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -40,7 +46,7 @@ pub struct MainView {
     pub cancellation_tokens: [Option<Arc<AtomicBool>>; 6],
     pub macro_focus_tokens: [Option<Arc<AtomicBool>>; 6],
     pub display_sizes: [Option<Arc<AtomicU32>>; 6],
-    pub macro_start_times: [Option<std::time::Instant>; 6],
+    pub macro_start_times: [Option<Instant>; 6],
     pub main_box: Box,
     pub main_x: i16,
     pub main_y: i16,
@@ -64,15 +70,95 @@ pub struct MainView {
     pub deck_x: i16,
     pub deck_y: i16,
 
-    pub keyvis: crate::panels::widgets::keyvis::KeyvisState,
-    pub monitor: crate::panels::widgets::monitor::MonitorState,
-    pub clock: crate::panels::widgets::clock::ClockState,
-    pub macrostats: crate::panels::widgets::macrostats::MacrostatsState,
-    pub matrix: crate::panels::widgets::matrix::MatrixState,
+    pub deck_widgets: DeckManager,
 
     pub theme: Theme,
     pub list_input: ListInputMode,
     pub list_input_cursor: usize,
+}
+
+fn find_selected_node<'a>(
+    library_tree: &'a [MacroNode],
+    expanded_path: &[Vec<usize>; 6],
+    list_selected: &[usize; 6],
+    current_tab: usize,
+) -> Option<&'a MacroNode> {
+    let mut current = library_tree;
+    for &idx in &expanded_path[current_tab] {
+        if let Some(MacroNode::Folder { children, .. }) = current.get(idx) {
+            current = children;
+        } else {
+            return None;
+        }
+    }
+    current.get(list_selected[current_tab])
+}
+
+fn build_widget_ctx<'a>(
+    term_w: u16,
+    term_h: u16,
+    deck_w: u16,
+    deck_h: u16,
+    active: ActivePanel,
+    library_tree: &'a [MacroNode],
+    expanded_path: &[Vec<usize>; 6],
+    list_selected: &[usize; 6],
+    current_tab: usize,
+    running_macros: &'a [Option<PathBuf>; 6],
+    macro_start_times: &[Option<Instant>; 6],
+    editors: &'a [Editor; 6],
+    config: &'a Config,
+    theme: &'a Theme,
+) -> WidgetCtx<'a> {
+    let macro_ctx = if active == ActivePanel::List {
+        if let Some(MacroNode::Script { name, path }) =
+            find_selected_node(library_tree, expanded_path, list_selected, current_tab)
+        {
+            let is_running = running_macros
+                .iter()
+                .any(|m| m.as_deref() == Some(path.as_path()));
+            MacroCtx::Library {
+                name: Cow::Borrowed(name.as_str()),
+                path: path.as_path(),
+                is_running,
+            }
+        } else {
+            MacroCtx::None
+        }
+    } else if let Some(path) = &running_macros[current_tab] {
+        let name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_default();
+        let start_time = macro_start_times[current_tab].unwrap_or_else(Instant::now);
+        MacroCtx::Running { name, start_time }
+    } else if editors[current_tab].is_editing {
+        let editor = &editors[current_tab];
+        let name = editor
+            .file_path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy())
+            .unwrap_or(Cow::Borrowed("Unsaved"));
+        MacroCtx::Editing {
+            name,
+            path: editor.file_path.as_deref(),
+            lines: &editor.state.lines,
+            errors: editor.error_count,
+        }
+    } else {
+        MacroCtx::None
+    };
+
+    WidgetCtx {
+        term_w,
+        term_h,
+        deck_w,
+        deck_h,
+        config,
+        theme,
+        macro_ctx,
+    }
 }
 
 impl MainView {
@@ -137,11 +223,7 @@ impl MainView {
             deck_box: dummy(),
             deck_x: 0,
             deck_y: 0,
-            keyvis: crate::panels::widgets::keyvis::KeyvisState::new(),
-            monitor: crate::panels::widgets::monitor::MonitorState::new(),
-            clock: crate::panels::widgets::clock::ClockState::new(),
-            macrostats: crate::panels::widgets::macrostats::MacrostatsState::new(),
-            matrix: crate::panels::widgets::matrix::MatrixState::new(),
+            deck_widgets: DeckManager::new(config),
             theme,
             list_input: ListInputMode::None,
             list_input_cursor: 0,
@@ -155,17 +237,77 @@ impl MainView {
 
     pub fn get_layout_heights(&self, config: &Config) -> (u16, u16) {
         let header_h = self.theme.title.len().max(1) as u16;
-        let deck_h = if !config.deck {
-            0
-        } else {
-            match config.deck_mode.as_str() {
-                "keyvis" => config.keyvis_height as u16,
-                "matrix" => config.matrix_height as u16,
-                "monitor" | "clock" | "macrostats" => 3,
-                _ => header_h,
-            }
-        };
+        let deck_h = self.deck_widgets.deck_height(config, header_h);
         (header_h, deck_h)
+    }
+
+    fn deck_dims(&self, config: &Config) -> (u16, u16, u16) {
+        let header_h = self.theme.title.len().max(1) as u16;
+        let deck_h = self.deck_widgets.deck_height(config, header_h);
+        if config.deck && config.deck_mode != "title" {
+            let deck_w = self
+                .term_w
+                .saturating_sub(layout::TABS_W + config.lib_width as u16 - 1);
+            (deck_h, deck_w, deck_h)
+        } else {
+            (deck_h, 0, 0)
+        }
+    }
+
+    pub fn handle_deck_key(&mut self, key: &Key, config: &Config) {
+        if *key == Key::None {
+            return;
+        }
+        self.deck_widgets.sync(config);
+        let (_, deck_w, eff_deck_h) = self.deck_dims(config);
+        let ctx = build_widget_ctx(
+            self.term_w,
+            self.term_h,
+            deck_w,
+            eff_deck_h,
+            self.active,
+            &self.library_tree,
+            &self.expanded_path,
+            &self.list_selected,
+            self.current_tab,
+            &self.running_macros,
+            &self.macro_start_times,
+            &self.editors,
+            config,
+            &self.theme,
+        );
+        self.deck_widgets.on_key(key, &ctx);
+    }
+
+    pub fn tick_deck(&mut self, key: &Key, config: &Config) -> bool {
+        self.deck_widgets.sync(config);
+        let (_, deck_w, eff_deck_h) = self.deck_dims(config);
+        let updated = {
+            let ctx = build_widget_ctx(
+                self.term_w,
+                self.term_h,
+                deck_w,
+                eff_deck_h,
+                self.active,
+                &self.library_tree,
+                &self.expanded_path,
+                &self.list_selected,
+                self.current_tab,
+                &self.running_macros,
+                &self.macro_start_times,
+                &self.editors,
+                config,
+                &self.theme,
+            );
+            if *key != Key::None {
+                self.deck_widgets.on_key(key, &ctx);
+            }
+            self.deck_widgets.tick(&ctx)
+        };
+        if updated {
+            self.refresh_static_boxes(config);
+        }
+        updated
     }
 
     pub fn draw_background(
@@ -177,53 +319,12 @@ impl MainView {
         config: &Config,
     ) -> bool {
         cvs.clean();
-        let mut anim = false;
-        if config.deck {
-            if config.deck_mode == "keyvis" {
-                if *k != Key::None {
-                    self.keyvis
-                        .push_key(k, config.keyvis_force, config.keyvis_spread);
-                }
-                if self.keyvis.tick(
-                    config.keyvis_gravity,
-                    config.keyvis_steps,
-                    config.keyvis_tension,
-                ) {
-                    self.refresh_static_boxes(config);
-                    anim = true;
-                }
-            } else if config.deck_mode == "monitor" {
-                if self.monitor.tick(w, h) {
-                    self.refresh_static_boxes(config);
-                    anim = true;
-                }
-            } else if config.deck_mode == "clock" {
-                if self.clock.tick(w, h, config) {
-                    self.refresh_static_boxes(config);
-                    anim = true;
-                }
-            } else if config.deck_mode == "macrostats" {
-                let _ = self.monitor.tick(w, h);
-                let info = self.get_macrostats_info();
-                if self.macrostats.tick(&info) {
-                    self.refresh_static_boxes(config);
-                    anim = true;
-                }
-            } else if config.deck_mode == "matrix" {
-                if self
-                    .matrix
-                    .tick(self.deck_box.width, self.deck_box.height, config)
-                {
-                    self.refresh_static_boxes(config);
-                    anim = true;
-                }
-            }
-        }
         if w != self.term_w || h != self.term_h {
             if w >= self.min_w && h >= self.min_h {
                 self.resize(w, h, config);
             }
         }
+        let anim = self.tick_deck(k, config);
         self.render(cvs);
         anim
     }
@@ -292,15 +393,12 @@ impl MainView {
     }
 
     pub fn get_selected_node(&self) -> Option<&MacroNode> {
-        let mut current = &self.library_tree;
-        for &idx in &self.expanded_path[self.current_tab] {
-            if let Some(MacroNode::Folder { children, .. }) = current.get(idx) {
-                current = children;
-            } else {
-                return None;
-            }
-        }
-        current.get(self.list_selected[self.current_tab])
+        find_selected_node(
+            &self.library_tree,
+            &self.expanded_path,
+            &self.list_selected,
+            self.current_tab,
+        )
     }
 
     pub fn clear_editor_for_path(&mut self, path: &std::path::Path) {
@@ -440,6 +538,7 @@ impl MainView {
     pub fn resize(&mut self, term_w: u16, term_h: u16, config: &Config) {
         self.term_w = term_w;
         self.term_h = term_h;
+        self.deck_widgets.sync(config);
         self.update_min_sizes(config);
 
         let (header_h, deck_h) = self.get_layout_heights(config);
@@ -523,96 +622,31 @@ impl MainView {
         );
     }
 
-    pub fn get_macrostats_info(&self) -> crate::panels::widgets::macrostats::MacroInfo {
-        use crate::panels::widgets::macrostats::MacroInfo;
-        if self.active == ActivePanel::List {
-            if let Some(node) = self.get_selected_node() {
-                if let MacroNode::Script { name, path } = node {
-                    let is_running = self
-                        .running_macros
-                        .iter()
-                        .any(|m| m.as_deref() == Some(path.as_path()));
-                    return MacroInfo::Library {
-                        name: name.clone(),
-                        path: path.clone(),
-                        is_running,
-                    };
-                }
-            }
-            MacroInfo::None
-        } else {
-            let tab = self.current_tab;
-            if let Some(path) = &self.running_macros[tab] {
-                let name = path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                let start_time =
-                    self.macro_start_times[tab].unwrap_or_else(std::time::Instant::now);
-                MacroInfo::Running {
-                    name,
-                    start_time,
-                    cpu_usage: f32::from_bits(
-                        self.monitor
-                            .process_cpu
-                            .load(std::sync::atomic::Ordering::Relaxed),
-                    )
-                    .min(100.0),
-                }
-            } else if self.editors[tab].is_editing {
-                let editor = &self.editors[tab];
-                let name = editor
-                    .file_path
-                    .as_ref()
-                    .and_then(|p| p.file_stem())
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "Unsaved".to_string());
-                let lines = editor.state.lines.len();
-                let loc = editor
-                    .state
-                    .lines
-                    .iter()
-                    .filter(|l| !l.trim().is_empty())
-                    .count();
-                let errors = editor.error_count;
-                MacroInfo::Editing {
-                    name,
-                    path: editor.file_path.clone(),
-                    lines,
-                    loc,
-                    errors,
-                }
-            } else {
-                MacroInfo::None
-            }
-        }
-    }
-
     pub fn refresh_static_boxes(&mut self, config: &Config) {
-        let (_, deck_h) = self.get_layout_heights(config);
-
-        self.monitor.set_active(
-            config.deck && (config.deck_mode == "monitor" || config.deck_mode == "macrostats"),
+        self.deck_widgets.sync(config);
+        let (deck_h, deck_w, eff_deck_h) = self.deck_dims(config);
+        let ctx = build_widget_ctx(
+            self.term_w,
+            self.term_h,
+            deck_w,
+            eff_deck_h,
+            self.active,
+            &self.library_tree,
+            &self.expanded_path,
+            &self.list_selected,
+            self.current_tab,
+            &self.running_macros,
+            &self.macro_start_times,
+            &self.editors,
+            config,
+            &self.theme,
         );
-
-        let macro_info = self.get_macrostats_info();
+        self.deck_widgets.prepare(&ctx);
 
         self.tabs_box =
             r#static::refresh_tabs(&self.theme, config, self.current_tab, &self.running_macros);
         self.title_box = r#static::refresh_title(&self.theme, config, self.term_w);
-        self.deck_box = r#static::refresh_deck(
-            self.term_w,
-            self.term_h,
-            deck_h,
-            &self.theme,
-            config,
-            &self.keyvis,
-            &self.monitor,
-            &self.clock,
-            &self.macrostats,
-            &self.matrix,
-            &macro_info,
-        );
+        self.deck_box = r#static::refresh_deck(deck_h, self.deck_widgets.active_widget(), &ctx);
     }
 
     pub fn toggle_focus(&mut self, config: &Config) {
@@ -1177,7 +1211,7 @@ impl MainView {
 
             self.editors[self.current_tab].file_path = None;
             self.running_macros[self.current_tab] = Some(path);
-            self.macro_start_times[self.current_tab] = Some(std::time::Instant::now());
+            self.macro_start_times[self.current_tab] = Some(Instant::now());
             self.active = ActivePanel::Main;
             self.editors[self.current_tab].is_editing = false;
             self.editors[self.current_tab].is_output = true;
