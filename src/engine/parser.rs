@@ -125,6 +125,11 @@ impl Parser {
             || self.check(&TokenKind::SlashEq)
             || self.check(&TokenKind::PercentEq)
             || self.check(&TokenKind::StarStarEq)
+            || self.check(&TokenKind::AmpEq)
+            || self.check(&TokenKind::PipeEq)
+            || self.check(&TokenKind::CaretEq)
+            || self.check(&TokenKind::ShlEq)
+            || self.check(&TokenKind::ShrEq)
         {
             let op_token = self.advance().clone();
             if matches!(expr, Expr::Ident(..) | Expr::Index(..)) {
@@ -141,6 +146,11 @@ impl Parser {
                             TokenKind::SlashEq => BinaryOp::Div,
                             TokenKind::PercentEq => BinaryOp::Mod,
                             TokenKind::StarStarEq => BinaryOp::Pow,
+                            TokenKind::AmpEq => BinaryOp::BitAnd,
+                            TokenKind::PipeEq => BinaryOp::BitOr,
+                            TokenKind::CaretEq => BinaryOp::BitXor,
+                            TokenKind::ShlEq => BinaryOp::Shl,
+                            TokenKind::ShrEq => BinaryOp::Shr,
                             _ => unreachable!(),
                         };
                         return Some(Stmt::AssignOp(expr, bin_op, value, op_token.line));
@@ -537,12 +547,56 @@ impl Parser {
     }
 
     fn parse_relational(&mut self) -> Option<Expr> {
-        let mut expr = self.parse_term()?;
+        let mut expr = self.parse_bitor()?;
         while self.check(&TokenKind::Less)
             || self.check(&TokenKind::Greater)
             || self.check(&TokenKind::LessEq)
             || self.check(&TokenKind::GreaterEq)
         {
+            let token = self.advance().clone();
+            let op = BinaryOp::from_token(&token.kind).unwrap();
+            let right = self.parse_bitor()?;
+            expr = Expr::Binary(Box::new(expr), op, Box::new(right), token.line);
+        }
+        Some(expr)
+    }
+
+    fn parse_bitor(&mut self) -> Option<Expr> {
+        let mut expr = self.parse_bitxor()?;
+        while self.check(&TokenKind::Pipe) {
+            let token = self.advance().clone();
+            let op = BinaryOp::from_token(&token.kind).unwrap();
+            let right = self.parse_bitxor()?;
+            expr = Expr::Binary(Box::new(expr), op, Box::new(right), token.line);
+        }
+        Some(expr)
+    }
+
+    fn parse_bitxor(&mut self) -> Option<Expr> {
+        let mut expr = self.parse_bitand()?;
+        while self.check(&TokenKind::Caret) {
+            let token = self.advance().clone();
+            let op = BinaryOp::from_token(&token.kind).unwrap();
+            let right = self.parse_bitand()?;
+            expr = Expr::Binary(Box::new(expr), op, Box::new(right), token.line);
+        }
+        Some(expr)
+    }
+
+    fn parse_bitand(&mut self) -> Option<Expr> {
+        let mut expr = self.parse_shift()?;
+        while self.check(&TokenKind::Amp) {
+            let token = self.advance().clone();
+            let op = BinaryOp::from_token(&token.kind).unwrap();
+            let right = self.parse_shift()?;
+            expr = Expr::Binary(Box::new(expr), op, Box::new(right), token.line);
+        }
+        Some(expr)
+    }
+
+    fn parse_shift(&mut self) -> Option<Expr> {
+        let mut expr = self.parse_term()?;
+        while self.check(&TokenKind::Shl) || self.check(&TokenKind::Shr) {
             let token = self.advance().clone();
             let op = BinaryOp::from_token(&token.kind).unwrap();
             let right = self.parse_term()?;
@@ -585,6 +639,11 @@ impl Parser {
             let token = self.advance().clone();
             let right = self.parse_unary()?;
             return Some(Expr::Not(Box::new(right), token.line));
+        }
+        if self.check(&TokenKind::Tilde) {
+            let token = self.advance().clone();
+            let right = self.parse_unary()?;
+            return Some(Expr::BitNot(Box::new(right), token.line));
         }
         if self.check(&TokenKind::Minus) || self.check(&TokenKind::Plus) {
             let token = self.advance().clone();

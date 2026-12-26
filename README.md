@@ -27,6 +27,7 @@ A powerful, highly customizable, macro engine.
     - [2. Color & Background Enums](#2-color--background-enums)
     - [3. Modifier Enum](#3-modifier-enum)
     - [4. Image Enum](#4-image-enum)
+    - [5. Enum Methods](#5-enum-methods)
 5. [Built-in Functions Reference](#-built-in-functions-reference)
     - [1. I/O & System](#1-io--system)
     - [2. Mouse & Keyboard Automation](#2-mouse--keyboard-automation)
@@ -104,7 +105,13 @@ NUUI uses its custom scripting language, called **NUUI Lang**. It is dynamically
 ```python
 let x = 10          # Mutable variable
 const PI = 3.14159  # Immutable constant
-x += 5              # Compound assignments supported (+, -, *, /, %, **)
+x += 5              # Compound assignments supported (+, -, *, /, %, **, &, |, ^, <<, >>)
+```
+
+**Bitwise Operators:**
+```python
+let flags = (1 << 4) | 3  # &, |, ^, ~, <<, >>
+flags &= ~1
 ```
 
 **String Interpolation:**
@@ -214,6 +221,7 @@ Numbers are represented internally as 64-bit floats (`f64`).
 | `tostr()` | Converts the number to a String. |
 
 ### 2. Strings
+Strings can be indexed with `str[i]` (returns a 1-character String).
 
 | Method | Description |
 | :--- | :--- |
@@ -221,7 +229,7 @@ Numbers are represented internally as 64-bit floats (`f64`).
 | `capitalize()` | Capitalizes the first letter. |
 | `lower()` / `upper()` | Converts the string to lowercase or uppercase. |
 | `swapcase()` | Swaps the casing of all characters. |
-| `count(sub?)` | Returns the total length if empty, or how many times `sub` appears. |
+| `count(sub?)` | Returns the total length if omitted/empty, or how many times `sub` appears. |
 | `index(sub)` | Returns the starting index of `sub`, or `None`. |
 | `trim()` | Removes leading and trailing whitespace. |
 | `split(sep?)` | Splits the string into a List (by whitespace if `sep` is omitted). |
@@ -245,6 +253,8 @@ Lists are dynamically sized arrays: `let arr = [1, "two", False]`
 | `remove(val)` | Removes the first occurrence of `val`. |
 | `index(val)` | Returns the index of `val`, or `None`. |
 | `count(val)` | Returns the number of `val` occurrences. |
+| `sort(desc?)` | Sorts the list in-place (`desc = True` for descending). Returns the modified list. |
+| `reverse()` | Reverses the list in-place. Returns the modified list. |
 | `clear()` | Empties the list. |
 | `clone()` | Returns a detached, shallow copy of the list. |
 | `tostr()` | Returns a string representation of the list. |
@@ -277,7 +287,7 @@ Represents keyboard and mouse inputs for automation functions (`isdown`, `keydow
 **Available Variants:**
 * **Base Keys:** `Space`, `Enter`, `Tab`, `Backspace`, `Esc`, `Delete`, `Insert`, `CapsLock`, `None`
 * **Characters:** `Char("a")` *(Takes a 1-character string argument)*
-* **Modifiers:** `Ctrl`, `Alt`, `LMeta` (Win/Cmd), `RMeta`, `Shift` (or `Shift("a")` to shift a specific key)
+* **Modifiers:** `Ctrl`, `Alt`, `LMeta` (Win/Cmd), `RMeta`, `Shift` (all also accept a single character or another `Key`, e.g. `Key:Ctrl("c")`, `Key:Shift(Key:LMB)`)
 * **Function Keys:** `F(1)` through `F(24)` *(Takes a number argument)*
 * **Navigation:** `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PgUp`, `PgDn`
 * **Mouse Buttons:** `LMB`, `RMB`, `MMB`, `SB1` (Side Button 1), `SB2` (Side Button 2)
@@ -289,7 +299,7 @@ Used for terminal styling and pixel color comparisons. The `Background` enum sha
 
 * **Default Color:** Defined in theme, `Color:Default`. This one is not available for `Background`
 * **Standard Colors:** `None`, `Black`, `Red`, `Green`, `Yellow`, `Blue`, `Magenta`, `Cyan`, `White`, `Gray`
-* **Bright Colors:** `BrightGray`, `BrightRed`, `BrightGreen`, `BrightYellow`, `BrightBlue`, `BrightMagenta`, `BrightCyan`, `BrightWhite`
+* **Bright Colors:** `BrightGray`, `BrightRed`, `BrightGreen`, `BrightYellow`, `BrightBlue`, `BrightMagenta`, `BrightCyan`
 * **Custom Hex Colors:** You can use exact hex codes, e.g., `Color:ff0055` or `Background:00ff00`
 * **Terminal ANSI Colors:** You can access the standard 0-255 terminal color palette using `ansiN`, e.g., `Color:ansi4` (terminal default blue) or `Background:ansi196` (standard terminal red).
 
@@ -303,7 +313,34 @@ Used to apply ANSI text modifiers in the terminal.
 ### 4. Image Enum
 Used to store base64-encoded image data in memory for template matching on the screen.
 
-* **Usage:** You generally do not create these manually. Instead, use the `imgbase(path)` function to load an image from your disk, which returns an `Image` enum variant containing the base64 encoded image data.
+* **Usage:** You generally do not create these manually. Instead, use the `imgbase()` or `snipbase()` which returns an `Image` enum variant containing the base64 encoded image data.
+
+### 5. Enum Methods
+
+Built-in enum values support methods via the `::` syntax.
+
+#### Color & Background Methods
+| Method | Description |
+| :--- | :--- |
+| `tostr()` | Returns the variant name or 6-digit hex code (e.g., `"ff0055"`). |
+| `rgb()` | Returns `[r, g, b]` as a List of Numbers (`0–255`). |
+
+#### Image Methods
+| Method | Description |
+| :--- | :--- |
+| `tostr()` | Returns the Base64-encoded PNG data as a String. |
+| `pixel(x, y)` | Returns the `Color:Variant` of pixel `(x, y)` inside the image. |
+| `width()` | Returns the image width in pixels. |
+| `height()` | Returns the image height in pixels. |
+| `size()` | Returns `[width, height]` as a List. |
+| `crop(x1, y1, x2, y2)` | Returns a new cropped `Image` covering `(x1, y1)` to `(x2, y2)` without modifying the original. |
+| `pixelsearch(x1?, y1?, x2?, y2?, c, tol?)` | Searches inside the image for color `c` (full image if coordinates are omitted) with optional `tol` (0–255). Returns `[x, y]` or `None`. |
+| `imgsearch(x1?, y1?, x2?, y2?, needle, tol?)` | Searches inside the image for `needle` (full image if coordinates are omitted) with optional `tol` (0–255). Returns `[x, y]` or `None`. |
+
+#### Key & Modifier Methods
+| Method | Description |
+| :--- | :--- |
+| `tostr()` | Returns the variant name as a String. |
 
 ---
 
@@ -318,7 +355,12 @@ NUUI provides powerful built-in functions injected directly into the runtime env
 | `print(...)` | `*args` | Prints arguments to the script output panel separated by spaces. |
 | `println(...)`| `*args` | Same as `print`, but appends a newline at the end. |
 | `clear(bool?)` | `send=True` | Clears the output panel buffer. |
-| `time()` | None | Returns the current system time in milliseconds (since UNIX epoch). |
+| `time()` | None | Returns elapsed time in milliseconds since the macro started. |
+| `epoch()` | None | Returns the current system time in milliseconds since UNIX epoch. |
+| `read(path)` | `String` | Reads a file from disk and returns its contents as a `String`. |
+| `type(val)` | `Any` | Returns `"Number"`, `"String"`, `"Bool"`, `"List"`, `"Dict"`, `"Color"`, `"Image"`, `"Key"`, `"Background"`, `"Modifier"`, `"Function"`, `"Enum"`, or `"None"`. |
+| `baseencode(data)` | `String/List` | Encodes a `String` or list of byte numbers (`0–255`) into Base64. |
+| `basedecode(b64, bytes?)` | `String, Bool` | Decodes Base64 into a UTF-8 `String` (or a byte List if `bytes = True`). |
 | `input(prompt?)`| `String` | Pauses execution and prompts the user for text input in the output panel. Returns a `String`. |
 | `sleep(ms)` | `Number` | Pauses the current thread for `ms` milliseconds. Number can be float. |
 | `sleepaccurate(ms)`| `Number` | Pauses the current thread for `ms` milliseconds. Uses high-precision hardware timers and active spin-waiting to guarantee microsecond-level accuracy at the cost of high CPU usage. |
@@ -338,6 +380,10 @@ NUUI provides powerful built-in functions injected directly into the runtime env
 
 | Function | Arguments | Description |
 | :--- | :--- | :--- |
+| `mousex()` | None | Returns the absolute X coordinate of the OS mouse cursor. |
+| `mousey()` | None | Returns the absolute Y coordinate of the OS mouse cursor. |
+| `mousedelta()` | None | Returns a List `[dx, dy]` of raw relative mouse movement since the last call. |
+| `setmouse(x, y, relative?)` | `Number, Number, Bool` | Moves the mouse cursor. If `relative` is `True`, moves it by an offset rather than to absolute screen coordinates. |
 | `isdown(key)` | `Key:Variant` | Returns `True` if the physical key/mouse button is currently held down. |
 | `isup(key)` | `Key:Variant` | Returns `True` if the physical key/mouse button is not held down. |
 | `isdownfocus(key)`| `Key:Variant` | Same as `isdown`, but only returns `True` if the macro is in focus. |
@@ -360,9 +406,10 @@ NUUI provides powerful built-in functions injected directly into the runtime env
 | `screenx()` | None | Returns the absolute screen resolution width (X) of the primary monitor. |
 | `screeny()` | None | Returns the absolute screen resolution height (Y) of the primary monitor. |
 | `getpixel(x, y)` | `Number, Number` | Returns the RGB color of the screen pixel at `(x, y)` as a `Color:Variant`. |
-| `compixel(c1, c2, tol?)` | `Color, Color, Num` | Compares `c1` and `c2`. Optional `tol` (0-255) defines the acceptable RGB tolerance. Returns `Bool`. |
-| `pixelsearch(x1, y1, x2, y2, c, tol?)` | `Num, Num, Num, Num, Color, Num` | Fast screen region search for color `c` within `(x1, y1)` to `(x2, y2)` with an optional `tol` (0-255). Returns `[x, y]` if found, or `None`. |
-| `imgsearch(x1, y1, x2, y2, img, tol?)` | `Num, Num, Num, Num, Image, Num` | Searches the screen for the specified `Image` enum within the bounding box `(x1, y1)` to `(x2, y2)`. Can optionally take a tolerance `tol` (0-255) for color variance. Returns `[x, y]` of the match, or `None`. |
+| `comcolor(c1, c2)` | `Color, Color` | Returns the numeric RGB channel difference (`0–255`) between `c1` and `c2`. |
+| `compixel(c1, c2)` | `Color, Color` | Alias for `comcolor(c1, c2)`. |
+| `pixelsearch(x1?, y1?, x2?, y2?, c, tol?)` | `[4x Num,] Color, Num?` | Searches a screen region (or full screen if coordinates are omitted) for color `c` with optional `tol` (0–255). Returns `[x, y]` or `None`. Also a method on `Image`. |
+| `imgsearch(x1?, y1?, x2?, y2?, img, tol?)` | `[4x Num,] Image, Num?` | Searches a screen region (or full screen if coordinates are omitted) for `img` with optional `tol` (0–255). Returns `[x, y]` or `None`. Also a method on `Image`. |
 | `imgbase(path)` | `String` | Loads a png image from the specified file `path`, encodes it, and returns an `Image` enum variant. |
 | `snipbase(x1, y1, x2, y2)` | `Num, Num, Num, Num` | Captures a region of the screen and returns it as an `Image` enum variant containing base64-encoded PNG data. |
 | `setcaret(x, y)` | `Number, Number` | Moves the internal terminal caret to a specific row and column in the output box. |
@@ -380,6 +427,19 @@ NUUI provides powerful built-in functions injected directly into the runtime env
 | `len(obj)` | `List/String/Dict`| Returns the length of the given object. |
 | `max(args)` | `*args` / `List` / `String`| Returns the maximum value from the arguments or collection. |
 | `min(args)` | `*args` / `List` / `String`| Returns the minimum value from the arguments or collection. |
+| `ord(ch)` | `String` | Returns the Unicode code point of a 1-character string. |
+| `chr(code)` | `Number` | Returns the 1-character string for Unicode code point `code`. |
+| `bitand(a, b)` | `Number, Number` | Bitwise AND (`a & b`). |
+| `bitor(a, b)` | `Number, Number` | Bitwise OR (`a | b`). |
+| `bitxor(a, b)` | `Number, Number` | Bitwise XOR (`a ^ b`). |
+| `bitnot(a)` | `Number` | Bitwise NOT (`~a`). |
+| `shl(a, b)` | `Number, Number` | Bitwise left shift (`a << b`). |
+| `shr(a, b)` | `Number, Number` | Bitwise right shift (`a >> b`). |
+| `sin(x)` | `Number` | Returns the sine of `x` (in radians). |
+| `cos(x)` | `Number` | Returns the cosine of `x` (in radians). |
+| `tan(x)` | `Number` | Returns the tangent of `x` (in radians). |
+| `hypot(x, y)` | `Number, Number` | Returns $\sqrt{x^2 + y^2}$. |
+| `log(x, base?)` | `Number, Number?` | Returns $\ln(x)$, or $\log_{\text{base}}(x)$ if `base` is provided. |
 
 ---
 
@@ -521,8 +581,8 @@ loop:
 
     let current_color = getpixel((x - 2)::abs(), (y - 2)::abs())
 
-    # Check screen at mouse position Allow a color variance/tolerance of 10.
-    if comcolor(current_color, target_color, 10):
+    # Allow a color difference of 10.
+    if comcolor(current_color, target_color) <= 10:
         println("Target spotted!")
 
     sleep(50)

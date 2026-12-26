@@ -1,7 +1,8 @@
 use super::ast::{BinaryOp, Expr, FunctionDef, Stmt, StringPart};
-use super::value::Value;
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+pub use super::value::encode_base64;
+use super::value::{CachedImage, ImageData, Value, decode_base64, encode_rgba_png};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 
@@ -35,7 +36,23 @@ fn parse_win_key(key: &str) -> Result<WinKeyInfo, String> {
         mouse_data: 0,
     };
 
-    match key.to_lowercase().as_str() {
+    let mut base = key;
+    while base.len() > 1 {
+        if let Some(rest) = base.strip_prefix("ctrl+") {
+            info.req_ctrl = true;
+            base = rest;
+        } else if let Some(rest) = base.strip_prefix("alt+") {
+            info.req_alt = true;
+            base = rest;
+        } else if let Some(rest) = base.strip_prefix("shift+") {
+            info.req_shift = true;
+            base = rest;
+        } else {
+            break;
+        }
+    }
+
+    match base.to_lowercase().as_str() {
         "lmb" => {
             info.is_mouse = true;
             info.vk = VK_LBUTTON;
@@ -179,7 +196,7 @@ fn parse_win_key(key: &str) -> Result<WinKeyInfo, String> {
         }
 
         s if s.chars().count() == 1 => {
-            let c = key.chars().next().unwrap();
+            let c = base.chars().next().unwrap();
             unsafe {
                 let res = VkKeyScanW(c as u16);
                 if res == -1 {
@@ -206,7 +223,7 @@ fn parse_win_key(key: &str) -> Result<WinKeyInfo, String> {
 }
 
 fn check_key_down_focus(key_str: &str) -> Result<bool, String> {
-    if !crate::render::terminal::HAS_FOCUS.load(std::sync::atomic::Ordering::Relaxed) {
+    if !crate::render::terminal::HAS_FOCUS.load(Ordering::Relaxed) {
         return Ok(false);
     }
     check_key_down(key_str)
@@ -243,6 +260,36 @@ fn simulate_key(key: &str, down: bool) -> Result<(), String> {
         let mut inputs: [INPUT; 4] = std::mem::zeroed();
         let mut count = 0;
 
+        if down {
+            if info.req_shift {
+                let s_scan = MapVirtualKeyW(VK_SHIFT as u32, MAPVK_VK_TO_VSC) as u16;
+                inputs[count].r#type = INPUT_KEYBOARD;
+                inputs[count].Anonymous.ki.wVk = VK_SHIFT;
+                inputs[count].Anonymous.ki.wScan = s_scan;
+                inputs[count].Anonymous.ki.dwFlags =
+                    if s_scan != 0 { KEYEVENTF_SCANCODE } else { 0 };
+                count += 1;
+            }
+            if info.req_ctrl {
+                let c_scan = MapVirtualKeyW(VK_CONTROL as u32, MAPVK_VK_TO_VSC) as u16;
+                inputs[count].r#type = INPUT_KEYBOARD;
+                inputs[count].Anonymous.ki.wVk = VK_CONTROL;
+                inputs[count].Anonymous.ki.wScan = c_scan;
+                inputs[count].Anonymous.ki.dwFlags =
+                    if c_scan != 0 { KEYEVENTF_SCANCODE } else { 0 };
+                count += 1;
+            }
+            if info.req_alt {
+                let a_scan = MapVirtualKeyW(VK_MENU as u32, MAPVK_VK_TO_VSC) as u16;
+                inputs[count].r#type = INPUT_KEYBOARD;
+                inputs[count].Anonymous.ki.wVk = VK_MENU;
+                inputs[count].Anonymous.ki.wScan = a_scan;
+                inputs[count].Anonymous.ki.dwFlags =
+                    if a_scan != 0 { KEYEVENTF_SCANCODE } else { 0 };
+                count += 1;
+            }
+        }
+
         if info.is_mouse {
             inputs[count].r#type = INPUT_MOUSE;
             inputs[count].Anonymous.mi.dwFlags = if down { info.mouse_down } else { info.mouse_up };
@@ -251,7 +298,6 @@ fn simulate_key(key: &str, down: bool) -> Result<(), String> {
         } else {
             let scan = MapVirtualKeyW(info.vk as u32, MAPVK_VK_TO_VSC) as u16;
             let use_scan = scan != 0;
-
             let mut base_flags = if use_scan { KEYEVENTF_SCANCODE } else { 0 };
 
             match info.vk {
@@ -262,73 +308,44 @@ fn simulate_key(key: &str, down: bool) -> Result<(), String> {
                 _ => {}
             }
 
-            if down {
-                if info.req_shift {
-                    let s_scan = MapVirtualKeyW(VK_SHIFT as u32, MAPVK_VK_TO_VSC) as u16;
-                    inputs[count].r#type = INPUT_KEYBOARD;
-                    inputs[count].Anonymous.ki.wVk = VK_SHIFT;
-                    inputs[count].Anonymous.ki.wScan = s_scan;
-                    inputs[count].Anonymous.ki.dwFlags =
-                        if s_scan != 0 { KEYEVENTF_SCANCODE } else { 0 };
-                    count += 1;
-                }
-                if info.req_ctrl {
-                    let c_scan = MapVirtualKeyW(VK_CONTROL as u32, MAPVK_VK_TO_VSC) as u16;
-                    inputs[count].r#type = INPUT_KEYBOARD;
-                    inputs[count].Anonymous.ki.wVk = VK_CONTROL;
-                    inputs[count].Anonymous.ki.wScan = c_scan;
-                    inputs[count].Anonymous.ki.dwFlags =
-                        if c_scan != 0 { KEYEVENTF_SCANCODE } else { 0 };
-                    count += 1;
-                }
-                if info.req_alt {
-                    let a_scan = MapVirtualKeyW(VK_MENU as u32, MAPVK_VK_TO_VSC) as u16;
-                    inputs[count].r#type = INPUT_KEYBOARD;
-                    inputs[count].Anonymous.ki.wVk = VK_MENU;
-                    inputs[count].Anonymous.ki.wScan = a_scan;
-                    inputs[count].Anonymous.ki.dwFlags =
-                        if a_scan != 0 { KEYEVENTF_SCANCODE } else { 0 };
-                    count += 1;
-                }
-            }
-
             inputs[count].r#type = INPUT_KEYBOARD;
             inputs[count].Anonymous.ki.wVk = info.vk;
             inputs[count].Anonymous.ki.wScan = scan;
             inputs[count].Anonymous.ki.dwFlags =
                 base_flags | if down { 0 } else { KEYEVENTF_KEYUP };
             count += 1;
+        }
 
-            if !down {
-                if info.req_alt {
-                    let a_scan = MapVirtualKeyW(VK_MENU as u32, MAPVK_VK_TO_VSC) as u16;
-                    inputs[count].r#type = INPUT_KEYBOARD;
-                    inputs[count].Anonymous.ki.wVk = VK_MENU;
-                    inputs[count].Anonymous.ki.wScan = a_scan;
-                    inputs[count].Anonymous.ki.dwFlags =
-                        (if a_scan != 0 { KEYEVENTF_SCANCODE } else { 0 }) | KEYEVENTF_KEYUP;
-                    count += 1;
-                }
-                if info.req_ctrl {
-                    let c_scan = MapVirtualKeyW(VK_CONTROL as u32, MAPVK_VK_TO_VSC) as u16;
-                    inputs[count].r#type = INPUT_KEYBOARD;
-                    inputs[count].Anonymous.ki.wVk = VK_CONTROL;
-                    inputs[count].Anonymous.ki.wScan = c_scan;
-                    inputs[count].Anonymous.ki.dwFlags =
-                        (if c_scan != 0 { KEYEVENTF_SCANCODE } else { 0 }) | KEYEVENTF_KEYUP;
-                    count += 1;
-                }
-                if info.req_shift {
-                    let s_scan = MapVirtualKeyW(VK_SHIFT as u32, MAPVK_VK_TO_VSC) as u16;
-                    inputs[count].r#type = INPUT_KEYBOARD;
-                    inputs[count].Anonymous.ki.wVk = VK_SHIFT;
-                    inputs[count].Anonymous.ki.wScan = s_scan;
-                    inputs[count].Anonymous.ki.dwFlags =
-                        (if s_scan != 0 { KEYEVENTF_SCANCODE } else { 0 }) | KEYEVENTF_KEYUP;
-                    count += 1;
-                }
+        if !down {
+            if info.req_alt {
+                let a_scan = MapVirtualKeyW(VK_MENU as u32, MAPVK_VK_TO_VSC) as u16;
+                inputs[count].r#type = INPUT_KEYBOARD;
+                inputs[count].Anonymous.ki.wVk = VK_MENU;
+                inputs[count].Anonymous.ki.wScan = a_scan;
+                inputs[count].Anonymous.ki.dwFlags =
+                    (if a_scan != 0 { KEYEVENTF_SCANCODE } else { 0 }) | KEYEVENTF_KEYUP;
+                count += 1;
+            }
+            if info.req_ctrl {
+                let c_scan = MapVirtualKeyW(VK_CONTROL as u32, MAPVK_VK_TO_VSC) as u16;
+                inputs[count].r#type = INPUT_KEYBOARD;
+                inputs[count].Anonymous.ki.wVk = VK_CONTROL;
+                inputs[count].Anonymous.ki.wScan = c_scan;
+                inputs[count].Anonymous.ki.dwFlags =
+                    (if c_scan != 0 { KEYEVENTF_SCANCODE } else { 0 }) | KEYEVENTF_KEYUP;
+                count += 1;
+            }
+            if info.req_shift {
+                let s_scan = MapVirtualKeyW(VK_SHIFT as u32, MAPVK_VK_TO_VSC) as u16;
+                inputs[count].r#type = INPUT_KEYBOARD;
+                inputs[count].Anonymous.ki.wVk = VK_SHIFT;
+                inputs[count].Anonymous.ki.wScan = s_scan;
+                inputs[count].Anonymous.ki.dwFlags =
+                    (if s_scan != 0 { KEYEVENTF_SCANCODE } else { 0 }) | KEYEVENTF_KEYUP;
+                count += 1;
             }
         }
+
         SendInput(
             count as u32,
             inputs.as_ptr(),
@@ -464,6 +481,7 @@ struct LinuxKeyInfo {
     req_shift: bool,
     req_ctrl: bool,
     req_alt: bool,
+    base_lower: String,
 }
 
 #[cfg(target_os = "linux")]
@@ -473,11 +491,29 @@ fn parse_linux_key(key: &str) -> Result<LinuxKeyInfo, String> {
         req_shift: false,
         req_ctrl: false,
         req_alt: false,
+        base_lower: String::new(),
     };
-    let mut search_str = key.to_string();
 
-    if key.chars().count() == 1 {
-        let c = key.chars().next().unwrap();
+    let mut base = key;
+    while base.len() > 1 {
+        if let Some(rest) = base.strip_prefix("ctrl+") {
+            info.req_ctrl = true;
+            base = rest;
+        } else if let Some(rest) = base.strip_prefix("alt+") {
+            info.req_alt = true;
+            base = rest;
+        } else if let Some(rest) = base.strip_prefix("shift+") {
+            info.req_shift = true;
+            base = rest;
+        } else {
+            break;
+        }
+    }
+
+    let mut search_str = base.to_string();
+
+    if base.chars().count() == 1 {
+        let c = base.chars().next().unwrap();
         if c.is_ascii_alphabetic() {
             if c.is_ascii_uppercase() {
                 info.req_shift = true;
@@ -517,7 +553,8 @@ fn parse_linux_key(key: &str) -> Result<LinuxKeyInfo, String> {
         }
     }
 
-    info.code = match search_str.to_lowercase().as_str() {
+    info.base_lower = search_str.to_lowercase();
+    info.code = match info.base_lower.as_str() {
         "lmb" => 272,
         "rmb" => 273,
         "mmb" => 274,
@@ -753,17 +790,40 @@ fn check_x11_key_down(key_str: &str) -> Option<bool> {
                     &mut mask,
                 );
 
-                xclosedisplay(display);
-                dlclose(libx11);
-
-                let is_down = match info.code {
+                let mut mouse_down = match info.code {
                     272 => (mask & (1 << 8)) != 0,
                     273 => (mask & (1 << 10)) != 0,
                     274 => (mask & (1 << 9)) != 0,
                     _ => false,
                 };
 
-                return Some(is_down);
+                if mouse_down && (info.req_shift || info.req_ctrl || info.req_alt) {
+                    let xquery_sym = dlsym(libx11, b"XQueryKeymap\0".as_ptr() as *const i8);
+                    if !xquery_sym.is_null() {
+                        let xquerykeymap: extern "C" fn(*mut c_void, *mut u8) -> i32 =
+                            std::mem::transmute(xquery_sym);
+                        let mut keys = [0u8; 32];
+                        xquerykeymap(display, keys.as_mut_ptr());
+                        let is_key_pressed = |linux_code: u16| -> bool {
+                            let x11_code = linux_code + 8;
+                            x11_code <= 255
+                                && (keys[(x11_code / 8) as usize] & (1 << (x11_code % 8))) != 0
+                        };
+                        if info.req_shift && !(is_key_pressed(42) || is_key_pressed(54)) {
+                            mouse_down = false;
+                        }
+                        if info.req_ctrl && !(is_key_pressed(29) || is_key_pressed(97)) {
+                            mouse_down = false;
+                        }
+                        if info.req_alt && !(is_key_pressed(56) || is_key_pressed(100)) {
+                            mouse_down = false;
+                        }
+                    }
+                }
+
+                xclosedisplay(display);
+                dlclose(libx11);
+                return Some(mouse_down);
             }
 
             xclosedisplay(display);
@@ -795,24 +855,22 @@ fn check_x11_key_down(key_str: &str) -> Option<bool> {
             (keys[byte] & (1 << bit)) != 0
         };
 
-        let mut is_down = is_key_pressed(info.code);
+        let mut is_down = match info.base_lower.as_str() {
+            "shift" => is_key_pressed(42) || is_key_pressed(54),
+            "ctrl" | "control" => is_key_pressed(29) || is_key_pressed(97),
+            "alt" | "menu" => is_key_pressed(56) || is_key_pressed(100),
+            _ => is_key_pressed(info.code),
+        };
 
-        let lower = key_str.to_lowercase();
-        if lower == "shift" {
-            is_down = is_key_pressed(42) || is_key_pressed(54);
-        } else if lower == "ctrl" || lower == "control" {
-            is_down = is_key_pressed(29) || is_key_pressed(97);
-        } else if lower == "alt" || lower == "menu" {
-            is_down = is_key_pressed(56) || is_key_pressed(100);
-        } else {
+        if is_down {
             if info.req_shift && !(is_key_pressed(42) || is_key_pressed(54)) {
-                return Some(false);
+                is_down = false;
             }
             if info.req_ctrl && !(is_key_pressed(29) || is_key_pressed(97)) {
-                return Some(false);
+                is_down = false;
             }
             if info.req_alt && !(is_key_pressed(56) || is_key_pressed(100)) {
-                return Some(false);
+                is_down = false;
             }
         }
 
@@ -912,32 +970,40 @@ fn check_key_down(key: &str) -> Result<bool, String> {
                     let mut key_bits = [0u8; 96];
                     let evioca: libc::c_ulong = 0x80604518;
                     if ioctl(fd, evioca as _, key_bits.as_mut_ptr()) >= 0 {
-                        let byte = (info.code / 8) as usize;
-                        let bit = info.code % 8;
-                        if (key_bits[byte] & (1 << bit)) != 0 {
-                            is_down = true;
+                        let has_code =
+                            |c: u16| -> bool { (key_bits[(c / 8) as usize] & (1 << (c % 8))) != 0 };
+
+                        match info.base_lower.as_str() {
+                            "shift" => {
+                                if has_code(42) || has_code(54) {
+                                    is_down = true;
+                                }
+                            }
+                            "ctrl" | "control" => {
+                                if has_code(29) || has_code(97) {
+                                    is_down = true;
+                                }
+                            }
+                            "alt" | "menu" => {
+                                if has_code(56) || has_code(100) {
+                                    is_down = true;
+                                }
+                            }
+                            _ => {
+                                if has_code(info.code) {
+                                    is_down = true;
+                                }
+                            }
                         }
 
-                        if info.req_shift {
-                            for &c in &[42, 54] {
-                                if (key_bits[(c / 8) as usize] & (1 << (c % 8))) != 0 {
-                                    shift_down = true;
-                                }
-                            }
+                        if info.req_shift && (has_code(42) || has_code(54)) {
+                            shift_down = true;
                         }
-                        if info.req_ctrl {
-                            for &c in &[29, 97] {
-                                if (key_bits[(c / 8) as usize] & (1 << (c % 8))) != 0 {
-                                    ctrl_down = true;
-                                }
-                            }
+                        if info.req_ctrl && (has_code(29) || has_code(97)) {
+                            ctrl_down = true;
                         }
-                        if info.req_alt {
-                            for &c in &[56, 100] {
-                                if (key_bits[(c / 8) as usize] & (1 << (c % 8))) != 0 {
-                                    alt_down = true;
-                                }
-                            }
+                        if info.req_alt && (has_code(56) || has_code(100)) {
+                            alt_down = true;
                         }
                     }
                 }
@@ -968,78 +1034,136 @@ fn check_key_down(_key: &str) -> Result<bool, String> {
 }
 
 #[cfg(target_os = "linux")]
+static UINPUT_FD: Mutex<Option<i32>> = Mutex::new(None);
+
+#[cfg(target_os = "linux")]
 fn get_or_create_uinput() -> Result<i32, String> {
-    thread_local! {
-        static UINPUT_FD: std::cell::RefCell<Option<i32>> = std::cell::RefCell::new(None);
+    let mut guard = UINPUT_FD.lock().unwrap();
+    if let Some(fd) = *guard {
+        return Ok(fd);
     }
 
-    UINPUT_FD.with(|f| {
-        if let Some(fd) = *f.borrow() {
-            return Ok(fd);
+    unsafe {
+        let fd = libc::open(
+            b"/dev/uinput\0".as_ptr() as *const libc::c_char,
+            libc::O_WRONLY | libc::O_NONBLOCK,
+        );
+        if fd < 0 {
+            return Err("Failed to open /dev/uinput. Are you root?".to_string());
         }
 
-        unsafe {
-            let fd = libc::open(
-                b"/dev/uinput\0".as_ptr() as *const libc::c_char,
-                libc::O_WRONLY | libc::O_NONBLOCK,
-            );
-            if fd < 0 {
-                return Err("Failed to open /dev/uinput. Are you root?".to_string());
-            }
+        libc::ioctl(fd, 0x40045564, 1);
+        libc::ioctl(fd, 0x40045564, 2);
 
-            libc::ioctl(fd, 0x40045564, 1);
-            libc::ioctl(fd, 0x40045564, 2);
-
-            for i in 1..=276 {
-                libc::ioctl(fd, 0x40045565, i);
-            }
-
-            libc::ioctl(fd, 0x40045566, 0);
-            libc::ioctl(fd, 0x40045566, 1);
-            libc::ioctl(fd, 0x40045566, 8);
-
-            #[repr(C)]
-            struct input_id {
-                bustype: u16,
-                vendor: u16,
-                product: u16,
-                version: u16,
-            }
-            #[repr(C)]
-            struct uinput_user_dev {
-                name: [u8; 80],
-                id: input_id,
-                ff_effects_max: u32,
-                absmax: [i32; 64],
-                absmin: [i32; 64],
-                absfuzz: [i32; 64],
-                absflat: [i32; 64],
-            }
-
-            let mut dev: uinput_user_dev = std::mem::zeroed();
-            let name = b"nuui_virtual_keyboard\0";
-            dev.name[..name.len()].copy_from_slice(name);
-            dev.id.bustype = 3;
-            dev.id.vendor = 0x1234;
-            dev.id.product = 0x5678;
-            dev.id.version = 1;
-
-            libc::write(
-                fd,
-                &dev as *const _ as *const libc::c_void,
-                std::mem::size_of::<uinput_user_dev>(),
-            );
-
-            if libc::ioctl(fd, 0x5501) < 0 {
-                libc::close(fd);
-                return Err("Failed to create uinput device".to_string());
-            }
-
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            *f.borrow_mut() = Some(fd);
-            Ok(fd)
+        for i in 1..=276 {
+            libc::ioctl(fd, 0x40045565, i);
         }
-    })
+
+        libc::ioctl(fd, 0x40045566, 0);
+        libc::ioctl(fd, 0x40045566, 1);
+        libc::ioctl(fd, 0x40045566, 8);
+
+        #[repr(C)]
+        struct input_id {
+            bustype: u16,
+            vendor: u16,
+            product: u16,
+            version: u16,
+        }
+        #[repr(C)]
+        struct uinput_user_dev {
+            name: [u8; 80],
+            id: input_id,
+            ff_effects_max: u32,
+            absmax: [i32; 64],
+            absmin: [i32; 64],
+            absfuzz: [i32; 64],
+            absflat: [i32; 64],
+        }
+
+        let mut dev: uinput_user_dev = std::mem::zeroed();
+        let name = b"nuui_virtual_keyboard\0";
+        dev.name[..name.len()].copy_from_slice(name);
+        dev.id.bustype = 3;
+        dev.id.vendor = 0x1234;
+        dev.id.product = 0x5678;
+        dev.id.version = 1;
+
+        libc::write(
+            fd,
+            &dev as *const _ as *const libc::c_void,
+            std::mem::size_of::<uinput_user_dev>(),
+        );
+
+        if libc::ioctl(fd, 0x5501) < 0 {
+            libc::close(fd);
+            return Err("Failed to create uinput device".to_string());
+        }
+
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        *guard = Some(fd);
+        Ok(fd)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn xdotool_mouse_btn(base_lower: &str) -> Option<&'static str> {
+    match base_lower {
+        "lmb" => Some("1"),
+        "mmb" => Some("2"),
+        "rmb" => Some("3"),
+        "sb1" => Some("8"),
+        "sb2" => Some("9"),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn xdotool_key_name(base_lower: &str) -> String {
+    if let Some(num) = base_lower.strip_prefix('f') {
+        if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
+            return format!("F{}", num);
+        }
+    }
+    match base_lower {
+        "ctrl" | "control" => "Control_L",
+        "shift" => "Shift_L",
+        "alt" | "menu" => "Alt_L",
+        "lmeta" | "cmd" | "super" | "win" => "Super_L",
+        "rmeta" => "Super_R",
+        "enter" | "return" | "\n" => "Return",
+        "esc" | "escape" => "Escape",
+        "backspace" | "back" => "BackSpace",
+        "tab" | "\t" => "Tab",
+        "space" | " " => "space",
+        "capslock" | "caps" => "Caps_Lock",
+        "prtscr" | "printscreen" => "Print",
+        "pause" => "Pause",
+        "del" | "delete" | "ctrldelete" => "Delete",
+        "ctrlbackspace" => "BackSpace",
+        "ins" | "insert" => "Insert",
+        "up" | "shiftup" | "ctrlup" | "ctrlshiftup" => "Up",
+        "down" | "shiftdown" | "ctrldown" | "ctrlshiftdown" => "Down",
+        "left" | "shiftleft" | "ctrlleft" | "ctrlshiftleft" => "Left",
+        "right" | "shiftright" | "ctrlright" | "ctrlshiftright" => "Right",
+        "home" => "Home",
+        "end" => "End",
+        "pgup" | "pageup" => "Page_Up",
+        "pgdn" | "pagedown" => "Page_Down",
+        "minus" | "-" => "minus",
+        "equal" | "=" => "equal",
+        "[" => "bracketleft",
+        "]" => "bracketright",
+        "\\" => "backslash",
+        ";" => "semicolon",
+        "'" => "apostrophe",
+        "`" => "grave",
+        "," => "comma",
+        "." => "period",
+        "/" => "slash",
+        other => other,
+    }
+    .to_string()
 }
 
 #[cfg(target_os = "linux")]
@@ -1100,19 +1224,60 @@ fn simulate_key(key: &str, down: bool) -> Result<(), String> {
         return Ok(());
     }
 
-    let action = if down { "keydown" } else { "keyup" };
     if is_wayland_session() {
         Err("uinput failed. Run with sudo for keyboard simulation on Wayland.".into())
     } else {
-        if std::process::Command::new("xdotool")
-            .args([action, key])
-            .output()
-            .is_ok()
-        {
-            Ok(())
-        } else {
-            Err("Failed to simulate key. Run with sudo or install xdotool.".into())
+        fix_x11_sudo_env();
+        let mut mods = Vec::with_capacity(3);
+        if info.req_shift {
+            mods.push("Shift_L");
         }
+        if info.req_ctrl {
+            mods.push("Control_L");
+        }
+        if info.req_alt {
+            mods.push("Alt_L");
+        }
+
+        if down {
+            for m in &mods {
+                let _ = std::process::Command::new("xdotool")
+                    .args(["keydown", m])
+                    .output();
+            }
+        }
+
+        if let Some(btn) = xdotool_mouse_btn(&info.base_lower) {
+            let m_act = if down { "mousedown" } else { "mouseup" };
+            if std::process::Command::new("xdotool")
+                .args([m_act, btn])
+                .output()
+                .is_err()
+            {
+                return Err(
+                    "Failed to simulate mouse button. Run with sudo or install xdotool.".into(),
+                );
+            }
+        } else {
+            let kname = xdotool_key_name(&info.base_lower);
+            let k_act = if down { "keydown" } else { "keyup" };
+            if std::process::Command::new("xdotool")
+                .args([k_act, &kname])
+                .output()
+                .is_err()
+            {
+                return Err("Failed to simulate key. Run with sudo or install xdotool.".into());
+            }
+        }
+
+        if !down {
+            for m in mods.iter().rev() {
+                let _ = std::process::Command::new("xdotool")
+                    .args(["keyup", m])
+                    .output();
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1210,6 +1375,7 @@ fn simulate_write(text: &str) -> Result<(), String> {
         }
         Err("uinput failed. Run with sudo for write simulation on Wayland.".into())
     } else {
+        fix_x11_sudo_env();
         if std::process::Command::new("xdotool")
             .args(["type", "--delay", "5", text])
             .output()
@@ -1247,27 +1413,59 @@ fn variant_to_key_str(v: &Value) -> Result<String, String> {
                 }
                 "Shift" => {
                     if let Some(inner_val) = inner {
-                        if let Value::String(ref s) = **inner_val {
-                            if s.chars().count() == 1 {
-                                return Ok(s.to_uppercase());
+                        match &**inner_val {
+                            Value::String(s) => {
+                                if s.chars().count() == 1 {
+                                    return Ok(s.to_uppercase());
+                                }
+                                return Err(format!(
+                                    "Variant '{}' expects a single character string argument",
+                                    variant
+                                ));
                             }
-                            return Err(format!(
-                                "Variant '{}' expects a single character string argument",
-                                variant
-                            ));
+                            Value::EnumVariant(sub_e, _, _) if sub_e == "Key" => {
+                                let sub = variant_to_key_str(inner_val)?;
+                                return Ok(format!("shift+{}", sub));
+                            }
+                            _ => {
+                                return Err(format!(
+                                    "Variant '{}' expects a single character string or Key argument",
+                                    variant
+                                ));
+                            }
                         }
-                        return Err(format!("Variant '{}' expects a string argument", variant));
                     }
                     return Ok("shift".to_string());
                 }
-                "Ctrl" => {
-                    if inner.is_some() {
-                        return Err("Variant 'Ctrl' with argument is not supported. Use Key::CtrlLeft or Key::CtrlRight instead.".to_string());
+                "Ctrl" | "Alt" => {
+                    let prefix = if variant == "Ctrl" { "ctrl+" } else { "alt+" };
+                    if let Some(inner_val) = inner {
+                        match &**inner_val {
+                            Value::String(s) => {
+                                if s.chars().count() == 1 {
+                                    return Ok(format!("{}{}", prefix, s));
+                                }
+                                return Err(format!(
+                                    "Variant '{}' expects a single character string argument",
+                                    variant
+                                ));
+                            }
+                            Value::EnumVariant(sub_e, _, _) if sub_e == "Key" => {
+                                let sub = variant_to_key_str(inner_val)?;
+                                return Ok(format!("{}{}", prefix, sub));
+                            }
+                            _ => {
+                                return Err(format!(
+                                    "Variant '{}' expects a single character string or Key argument",
+                                    variant
+                                ));
+                            }
+                        }
                     }
-                    return Ok("ctrl".to_string());
+                    return Ok(variant.to_lowercase());
                 }
-                "Alt" | "Space" | "CapsLock" | "PgUp" | "PgDn" | "Home" | "End" | "PrtScr"
-                | "Insert" | "LMeta" | "RMeta" | "LMB" | "RMB" | "MMB" | "SB1" | "SB2" => {
+                "Space" | "CapsLock" | "PgUp" | "PgDn" | "Home" | "End" | "PrtScr" | "Insert"
+                | "LMeta" | "RMeta" | "LMB" | "RMB" | "MMB" | "SB1" | "SB2" => {
                     if inner.is_some() {
                         return Err(format!("Variant '{}' does not take arguments", variant));
                     }
@@ -1276,7 +1474,12 @@ fn variant_to_key_str(v: &Value) -> Result<String, String> {
                 "F" => {
                     if let Some(inner_val) = inner {
                         if let Value::Number(ref n) = **inner_val {
-                            return Ok(format!("f{}", n));
+                            if n.is_finite() && n.fract() == 0.0 && *n >= 1.0 && *n <= 24.0 {
+                                return Ok(format!("f{}", *n as u32));
+                            }
+                            return Err(
+                                "Variant 'F' expects an integer between 1 and 24".to_string()
+                            );
                         }
                     }
                     return Err(format!("Variant '{}' expects a number argument", variant));
@@ -1293,12 +1496,9 @@ fn variant_to_key_str(v: &Value) -> Result<String, String> {
     Err("Expected a Key".to_string())
 }
 
-use std::sync::atomic::AtomicI32;
-
 static MOUSE_DX: AtomicI32 = AtomicI32::new(0);
 static MOUSE_DY: AtomicI32 = AtomicI32::new(0);
-static MOUSE_TRACKER_FAILED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static MOUSE_TRACKER_FAILED: AtomicBool = AtomicBool::new(false);
 static INIT_MOUSE: std::sync::Once = std::sync::Once::new();
 
 #[cfg(windows)]
@@ -1307,7 +1507,9 @@ fn start_mouse_tracker() {
     use windows_sys::Win32::UI::Input::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-    thread::spawn(|| unsafe {
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<bool>(1);
+
+    thread::spawn(move || unsafe {
         let class_name: Vec<u16> = "STATIC\0".encode_utf16().collect();
         let hwnd = CreateWindowExW(
             0,
@@ -1324,6 +1526,12 @@ fn start_mouse_tracker() {
             std::ptr::null(),
         );
 
+        if hwnd.is_null() {
+            MOUSE_TRACKER_FAILED.store(true, Ordering::Relaxed);
+            let _ = ready_tx.send(false);
+            return;
+        }
+
         let rid = RAWINPUTDEVICE {
             usUsagePage: 0x01,
             usUsage: 0x02,
@@ -1332,8 +1540,12 @@ fn start_mouse_tracker() {
         };
 
         if RegisterRawInputDevices(&rid, 1, std::mem::size_of::<RAWINPUTDEVICE>() as u32) == 0 {
+            MOUSE_TRACKER_FAILED.store(true, Ordering::Relaxed);
+            let _ = ready_tx.send(false);
             return;
         }
+
+        let _ = ready_tx.send(true);
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
@@ -1371,6 +1583,10 @@ fn start_mouse_tracker() {
             DispatchMessageW(&msg);
         }
     });
+
+    if ready_rx.recv().unwrap_or(false) == false {
+        MOUSE_TRACKER_FAILED.store(true, Ordering::Relaxed);
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1379,8 +1595,20 @@ fn start_mouse_tracker() {
     use std::io::Read;
     use std::thread;
 
-    thread::spawn(|| {
-        if let Ok(mut file) = File::open("/dev/input/mice") {
+    let mice_file = File::open("/dev/input/mice").ok();
+    let initial_pos = if mice_file.is_none() {
+        get_mouse_pos().ok()
+    } else {
+        None
+    };
+
+    if mice_file.is_none() && initial_pos.is_none() {
+        MOUSE_TRACKER_FAILED.store(true, Ordering::Relaxed);
+        return;
+    }
+
+    thread::spawn(move || {
+        if let Some(mut file) = mice_file {
             let mut buf = [0u8; 3];
             loop {
                 if file.read_exact(&mut buf).is_ok() {
@@ -1411,7 +1639,14 @@ fn start_mouse_tracker() {
             }
         }
 
-        let mut last_pos = get_mouse_pos().unwrap_or((0, 0));
+        let mut last_pos = match initial_pos.or_else(|| get_mouse_pos().ok()) {
+            Some(pos) => pos,
+            None => {
+                MOUSE_TRACKER_FAILED.store(true, Ordering::Relaxed);
+                return;
+            }
+        };
+
         loop {
             thread::sleep(std::time::Duration::from_millis(5));
             if let Ok(pos) = get_mouse_pos() {
@@ -1430,7 +1665,9 @@ fn start_mouse_tracker() {
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn start_mouse_tracker() {}
+fn start_mouse_tracker() {
+    MOUSE_TRACKER_FAILED.store(true, Ordering::Relaxed);
+}
 
 #[cfg(windows)]
 fn get_mouse_pos() -> Result<(i32, i32), String> {
@@ -1453,79 +1690,79 @@ fn get_mouse_pos() -> Result<(i32, i32), String> {
             let stdout = String::from_utf8_lossy(&output.stdout);
             let parts: Vec<&str> = stdout.trim().split(',').collect();
             if parts.len() == 2 {
-                let x: i32 = parts[0].trim().parse().unwrap_or(0);
-                let y: i32 = parts[1].trim().parse().unwrap_or(0);
-                return Ok((x, y));
+                if let (Ok(x), Ok(y)) = (parts[0].trim().parse(), parts[1].trim().parse()) {
+                    return Ok((x, y));
+                }
             }
         }
+        return Err("Mouse position on Wayland requires Hyprland (hyprctl).".to_string());
     }
 
     use libc::{RTLD_LAZY, c_void, dlclose, dlopen, dlsym};
     unsafe {
-        if !is_wayland_session() {
-            fix_x11_sudo_env();
-            let libx11 = dlopen(b"libX11.so.6\0".as_ptr() as *const i8, RTLD_LAZY);
-            if !libx11.is_null() {
-                let xopen_sym = dlsym(libx11, b"XOpenDisplay\0".as_ptr() as *const i8);
-                let xquery_sym = dlsym(libx11, b"XQueryPointer\0".as_ptr() as *const i8);
-                let xclose_sym = dlsym(libx11, b"XCloseDisplay\0".as_ptr() as *const i8);
-                let xroot_sym = dlsym(libx11, b"XDefaultRootWindow\0".as_ptr() as *const i8);
+        fix_x11_sudo_env();
+        let libx11 = dlopen(b"libX11.so.6\0".as_ptr() as *const i8, RTLD_LAZY);
+        if !libx11.is_null() {
+            let xopen_sym = dlsym(libx11, b"XOpenDisplay\0".as_ptr() as *const i8);
+            let xquery_sym = dlsym(libx11, b"XQueryPointer\0".as_ptr() as *const i8);
+            let xclose_sym = dlsym(libx11, b"XCloseDisplay\0".as_ptr() as *const i8);
+            let xroot_sym = dlsym(libx11, b"XDefaultRootWindow\0".as_ptr() as *const i8);
 
-                if !xopen_sym.is_null()
-                    && !xquery_sym.is_null()
-                    && !xclose_sym.is_null()
-                    && !xroot_sym.is_null()
-                {
-                    let xopendisplay: extern "C" fn(*const i8) -> *mut c_void =
-                        std::mem::transmute(xopen_sym);
-                    let xquerypointer: extern "C" fn(
-                        *mut c_void,
-                        libc::c_ulong,
-                        *mut libc::c_ulong,
-                        *mut libc::c_ulong,
-                        *mut i32,
-                        *mut i32,
-                        *mut i32,
-                        *mut i32,
-                        *mut u32,
-                    ) -> i32 = std::mem::transmute(xquery_sym);
-                    let xclosedisplay: extern "C" fn(*mut c_void) -> i32 =
-                        std::mem::transmute(xclose_sym);
-                    let xdefaultrootwindow: extern "C" fn(*mut c_void) -> libc::c_ulong =
-                        std::mem::transmute(xroot_sym);
+            if !xopen_sym.is_null()
+                && !xquery_sym.is_null()
+                && !xclose_sym.is_null()
+                && !xroot_sym.is_null()
+            {
+                let xopendisplay: extern "C" fn(*const i8) -> *mut c_void =
+                    std::mem::transmute(xopen_sym);
+                let xquerypointer: extern "C" fn(
+                    *mut c_void,
+                    libc::c_ulong,
+                    *mut libc::c_ulong,
+                    *mut libc::c_ulong,
+                    *mut i32,
+                    *mut i32,
+                    *mut i32,
+                    *mut i32,
+                    *mut u32,
+                ) -> i32 = std::mem::transmute(xquery_sym);
+                let xclosedisplay: extern "C" fn(*mut c_void) -> i32 =
+                    std::mem::transmute(xclose_sym);
+                let xdefaultrootwindow: extern "C" fn(*mut c_void) -> libc::c_ulong =
+                    std::mem::transmute(xroot_sym);
 
-                    let display = xopendisplay(std::ptr::null());
-                    if !display.is_null() {
-                        let root = xdefaultrootwindow(display);
-                        let mut root_return = 0;
-                        let mut child_return = 0;
-                        let mut root_x = 0;
-                        let mut root_y = 0;
-                        let mut win_x = 0;
-                        let mut win_y = 0;
-                        let mut mask = 0;
+                let display = xopendisplay(std::ptr::null());
+                if !display.is_null() {
+                    let root = xdefaultrootwindow(display);
+                    let mut root_return = 0;
+                    let mut child_return = 0;
+                    let mut root_x = 0;
+                    let mut root_y = 0;
+                    let mut win_x = 0;
+                    let mut win_y = 0;
+                    let mut mask = 0;
 
-                        xquerypointer(
-                            display,
-                            root,
-                            &mut root_return,
-                            &mut child_return,
-                            &mut root_x,
-                            &mut root_y,
-                            &mut win_x,
-                            &mut win_y,
-                            &mut mask,
-                        );
-                        xclosedisplay(display);
-                        dlclose(libx11);
-                        return Ok((root_x, root_y));
-                    }
+                    xquerypointer(
+                        display,
+                        root,
+                        &mut root_return,
+                        &mut child_return,
+                        &mut root_x,
+                        &mut root_y,
+                        &mut win_x,
+                        &mut win_y,
+                        &mut mask,
+                    );
+                    xclosedisplay(display);
+                    dlclose(libx11);
+                    return Ok((root_x, root_y));
                 }
-                dlclose(libx11);
             }
+            dlclose(libx11);
         }
     }
 
+    fix_x11_sudo_env();
     let output = std::process::Command::new("xdotool")
         .arg("getmouselocation")
         .output()
@@ -1562,56 +1799,119 @@ fn get_screen_size() -> Result<(i32, i32), String> {
     }
 }
 
+#[cfg(windows)]
+fn get_virtual_screen_bounds() -> Result<(i32, i32, i32, i32), String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    };
+    unsafe {
+        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if vw > 0 && vh > 0 {
+            return Ok((vx, vy, vw, vh));
+        }
+        let w = GetSystemMetrics(SM_CXSCREEN);
+        let h = GetSystemMetrics(SM_CYSCREEN);
+        if w > 0 && h > 0 {
+            Ok((0, 0, w, h))
+        } else {
+            Err("Failed to get screen size".to_string())
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn get_screen_size() -> Result<(i32, i32), String> {
-    if let Ok(output) = std::process::Command::new("xdotool")
-        .arg("getdisplaygeometry")
-        .output()
-    {
-        if output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let parts: Vec<&str> = stdout.trim().split_whitespace().collect();
-            if parts.len() >= 2 {
-                if let (Ok(w), Ok(h)) = (parts[0].parse(), parts[1].parse()) {
-                    return Ok((w, h));
+    if !is_wayland_session() {
+        fix_x11_sudo_env();
+        unsafe {
+            let libx11 = libc::dlopen(b"libX11.so.6\0".as_ptr() as *const i8, libc::RTLD_LAZY);
+            if !libx11.is_null() {
+                let xopen_sym = libc::dlsym(libx11, b"XOpenDisplay\0".as_ptr() as *const i8);
+                let xscreen_sym = libc::dlsym(libx11, b"XDefaultScreen\0".as_ptr() as *const i8);
+                let xwidth_sym = libc::dlsym(libx11, b"XDisplayWidth\0".as_ptr() as *const i8);
+                let xheight_sym = libc::dlsym(libx11, b"XDisplayHeight\0".as_ptr() as *const i8);
+                let xclose_sym = libc::dlsym(libx11, b"XCloseDisplay\0".as_ptr() as *const i8);
+                if !xopen_sym.is_null()
+                    && !xscreen_sym.is_null()
+                    && !xwidth_sym.is_null()
+                    && !xheight_sym.is_null()
+                    && !xclose_sym.is_null()
+                {
+                    let xopendisplay: extern "C" fn(*const i8) -> *mut libc::c_void =
+                        std::mem::transmute(xopen_sym);
+                    let xdefaultscreen: extern "C" fn(*mut libc::c_void) -> i32 =
+                        std::mem::transmute(xscreen_sym);
+                    let xdisplaywidth: extern "C" fn(*mut libc::c_void, i32) -> i32 =
+                        std::mem::transmute(xwidth_sym);
+                    let xdisplayheight: extern "C" fn(*mut libc::c_void, i32) -> i32 =
+                        std::mem::transmute(xheight_sym);
+                    let xclosedisplay: extern "C" fn(*mut libc::c_void) -> i32 =
+                        std::mem::transmute(xclose_sym);
+                    let display = xopendisplay(std::ptr::null());
+                    if !display.is_null() {
+                        let screen = xdefaultscreen(display);
+                        let w = xdisplaywidth(display, screen);
+                        let h = xdisplayheight(display, screen);
+                        xclosedisplay(display);
+                        libc::dlclose(libx11);
+                        if w > 0 && h > 0 {
+                            return Ok((w, h));
+                        }
+                    }
+                }
+                libc::dlclose(libx11);
+            }
+        }
+
+        if let Ok(output) = std::process::Command::new("xdotool")
+            .arg("getdisplaygeometry")
+            .output()
+        {
+            if output.status.success() {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let parts: Vec<&str> = stdout.trim().split_whitespace().collect();
+                if parts.len() >= 2 {
+                    if let (Ok(w), Ok(h)) = (parts[0].parse(), parts[1].parse()) {
+                        return Ok((w, h));
+                    }
                 }
             }
         }
-    }
 
-    if let Ok(output) = std::process::Command::new("xrandr").output() {
-        if output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            for line in stdout.lines() {
-                if line.contains('*') {
-                    let parts: Vec<&str> = line.split_whitespace().collect();
-                    if let Some(res) = parts.first() {
-                        let dims: Vec<&str> = res.split('x').collect();
-                        if dims.len() == 2 {
-                            if let (Ok(w), Ok(h)) = (dims[0].parse(), dims[1].parse()) {
-                                return Ok((w, h));
+        if let Ok(output) = std::process::Command::new("xrandr").output() {
+            if output.status.success() {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                for line in stdout.lines() {
+                    if line.contains('*') {
+                        let parts: Vec<&str> = line.split_whitespace().collect();
+                        if let Some(res) = parts.first() {
+                            let dims: Vec<&str> = res.split('x').collect();
+                            if dims.len() == 2 {
+                                if let (Ok(w), Ok(h)) = (dims[0].parse(), dims[1].parse()) {
+                                    return Ok((w, h));
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    }
-
-    if is_wayland_session() {
-        if let Ok(output) = build_clipboard_cmd("hyprctl", &["monitors"]).output() {
-            if output.status.success() {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                for line in stdout.lines() {
-                    let trimmed = line.trim();
-                    if let Some(x_idx) = trimmed.find('x') {
-                        if let Some(at_idx) = trimmed.find('@') {
-                            if x_idx < at_idx {
-                                let w_str = &trimmed[..x_idx];
-                                let h_str = &trimmed[x_idx + 1..at_idx];
-                                if let (Ok(w), Ok(h)) = (w_str.parse(), h_str.parse()) {
-                                    return Ok((w, h));
-                                }
+    } else if let Ok(output) = build_clipboard_cmd("hyprctl", &["monitors"]).output() {
+        if output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            for line in stdout.lines() {
+                let trimmed = line.trim();
+                if let Some(x_idx) = trimmed.find('x') {
+                    if let Some(at_idx) = trimmed.find('@') {
+                        if x_idx < at_idx {
+                            let w_str = &trimmed[..x_idx];
+                            let h_str = &trimmed[x_idx + 1..at_idx];
+                            if let (Ok(w), Ok(h)) = (w_str.parse(), h_str.parse()) {
+                                return Ok((w, h));
                             }
                         }
                     }
@@ -1711,8 +2011,10 @@ fn get_focused_window() -> Result<String, String> {
                 }
             }
         }
+        return Ok(String::new());
     }
 
+    fix_x11_sudo_env();
     if let Ok(output) = std::process::Command::new("xdotool")
         .args(["getwindowfocus", "getwindowpid"])
         .output()
@@ -1745,46 +2047,184 @@ fn get_focused_window() -> Result<String, String> {
 }
 
 #[cfg(windows)]
-fn get_screen_pixel(x: i32, y: i32) -> Result<(u8, u8, u8), String> {
+mod win_gdi {
     #[link(name = "user32")]
     unsafe extern "system" {
-        fn GetDC(hWnd: isize) -> isize;
-        fn ReleaseDC(hWnd: isize, hDC: isize) -> i32;
+        pub fn GetDC(hWnd: isize) -> isize;
+        pub fn ReleaseDC(hWnd: isize, hDC: isize) -> i32;
     }
+
     #[link(name = "gdi32")]
     unsafe extern "system" {
-        fn GetPixel(hDC: isize, x: i32, y: i32) -> u32;
+        pub fn GetPixel(hDC: isize, x: i32, y: i32) -> u32;
+        pub fn CreateCompatibleDC(hdc: isize) -> isize;
+        pub fn CreateCompatibleBitmap(hdc: isize, cx: i32, cy: i32) -> isize;
+        pub fn SelectObject(hdc: isize, h: isize) -> isize;
+        pub fn DeleteObject(ho: isize) -> i32;
+        pub fn DeleteDC(hdc: isize) -> i32;
+        pub fn BitBlt(
+            hdc: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            hdcSrc: isize,
+            x1: i32,
+            y1: i32,
+            rop: u32,
+        ) -> i32;
+        pub fn GetDIBits(
+            hdc: isize,
+            hbm: isize,
+            start: u32,
+            cLines: u32,
+            lpvBits: *mut u32,
+            lpbmi: *mut BITMAPINFO,
+            colorUse: u32,
+        ) -> i32;
     }
 
-    struct ScreenDC(isize);
-    impl Drop for ScreenDC {
+    #[allow(non_snake_case)]
+    #[repr(C)]
+    pub struct BITMAPINFOHEADER {
+        pub biSize: u32,
+        pub biWidth: i32,
+        pub biHeight: i32,
+        pub biPlanes: u16,
+        pub biBitCount: u16,
+        pub biCompression: u32,
+        pub biSizeImage: u32,
+        pub biXPelsPerMeter: i32,
+        pub biYPelsPerMeter: i32,
+        pub biClrUsed: u32,
+        pub biClrImportant: u32,
+    }
+
+    #[allow(non_snake_case)]
+    #[repr(C)]
+    pub struct BITMAPINFO {
+        pub bmiHeader: BITMAPINFOHEADER,
+        pub bmiColors: [u32; 1],
+    }
+
+    pub struct ScreenCaptureCtx {
+        pub hdc_screen: isize,
+        pub hdc_mem: isize,
+        pub hbm: isize,
+        pub bm_w: i32,
+        pub bm_h: i32,
+        pub pixels: Vec<u32>,
+    }
+
+    impl ScreenCaptureCtx {
+        pub fn capture(&mut self, x: i32, y: i32, w: i32, h: i32) -> Result<&[u32], String> {
+            unsafe {
+                if self.hbm == 0 || self.bm_w != w || self.bm_h != h {
+                    if self.hbm != 0 {
+                        DeleteObject(self.hbm);
+                        self.hbm = 0;
+                        self.bm_w = 0;
+                        self.bm_h = 0;
+                    }
+                    self.hbm = CreateCompatibleBitmap(self.hdc_screen, w, h);
+                    if self.hbm == 0 {
+                        return Err("Failed to create compatible bitmap".into());
+                    }
+                    self.bm_w = w;
+                    self.bm_h = h;
+                }
+
+                let old_obj = SelectObject(self.hdc_mem, self.hbm);
+                BitBlt(self.hdc_mem, 0, 0, w, h, self.hdc_screen, x, y, 0x00CC0020);
+                SelectObject(self.hdc_mem, old_obj);
+
+                let needed = (w as usize).saturating_mul(h as usize);
+                self.pixels.resize(needed, 0);
+
+                let mut bmi: BITMAPINFO = std::mem::zeroed();
+                bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+                bmi.bmiHeader.biWidth = w;
+                bmi.bmiHeader.biHeight = -h;
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = 0;
+
+                let res = GetDIBits(
+                    self.hdc_mem,
+                    self.hbm,
+                    0,
+                    h as u32,
+                    self.pixels.as_mut_ptr(),
+                    &mut bmi,
+                    0,
+                );
+
+                if res == 0 {
+                    return Err("Failed to get DIBits".into());
+                }
+                Ok(&self.pixels[..needed])
+            }
+        }
+    }
+
+    impl Drop for ScreenCaptureCtx {
         fn drop(&mut self) {
             unsafe {
-                ReleaseDC(0, self.0);
+                if self.hbm != 0 {
+                    DeleteObject(self.hbm);
+                }
+                if self.hdc_mem != 0 {
+                    DeleteDC(self.hdc_mem);
+                }
+                if self.hdc_screen != 0 {
+                    ReleaseDC(0, self.hdc_screen);
+                }
             }
         }
     }
 
-    thread_local! {
-        static DC: std::cell::RefCell<Option<ScreenDC>> = std::cell::RefCell::new(None);
-    }
-
-    DC.with(|dc_cell| {
-        let mut dc_opt = dc_cell.borrow_mut();
-        if dc_opt.is_none() {
-            let hdc = unsafe { GetDC(0) };
-            if hdc == 0 {
-                return Err("Failed to get screen DC".into());
-            }
-            *dc_opt = Some(ScreenDC(hdc));
+    pub fn with_capture<F, R>(f: F) -> Result<R, String>
+    where
+        F: FnOnce(&mut ScreenCaptureCtx) -> Result<R, String>,
+    {
+        thread_local! {
+            static CTX: std::cell::RefCell<Option<ScreenCaptureCtx>> = const { std::cell::RefCell::new(None) };
         }
+        CTX.with(|cell| {
+            let mut opt = cell.borrow_mut();
+            if opt.is_none() {
+                unsafe {
+                    let hdc_screen = GetDC(0);
+                    if hdc_screen == 0 {
+                        return Err("Failed to get screen DC".into());
+                    }
+                    let hdc_mem = CreateCompatibleDC(hdc_screen);
+                    if hdc_mem == 0 {
+                        ReleaseDC(0, hdc_screen);
+                        return Err("Failed to create compatible DC".into());
+                    }
+                    *opt = Some(ScreenCaptureCtx {
+                        hdc_screen,
+                        hdc_mem,
+                        hbm: 0,
+                        bm_w: 0,
+                        bm_h: 0,
+                        pixels: Vec::new(),
+                    });
+                }
+            }
+            f(opt.as_mut().unwrap())
+        })
+    }
+}
 
-        let hdc = dc_opt.as_ref().unwrap().0;
-        let color = unsafe { GetPixel(hdc, x, y) };
+#[cfg(windows)]
+fn get_screen_pixel(x: i32, y: i32) -> Result<(u8, u8, u8), String> {
+    win_gdi::with_capture(|ctx| {
+        let color = unsafe { win_gdi::GetPixel(ctx.hdc_screen, x, y) };
         if color == 0xFFFFFFFF {
             return Err("Coordinates out of bounds".into());
         }
-
         let r = (color & 0xFF) as u8;
         let g = ((color >> 8) & 0xFF) as u8;
         let b = ((color >> 16) & 0xFF) as u8;
@@ -1888,23 +2328,19 @@ impl Drop for X11PixelContext {
 }
 
 #[cfg(target_os = "linux")]
-fn get_screen_pixel(x: i32, y: i32) -> Result<(u8, u8, u8), String> {
-    if is_wayland_session() {
-        return Err(
-            "getpixel is not supported on Wayland (requires compositor-specific tools)."
-                .to_string(),
-        );
-    }
-
+fn with_x11_ctx<F, R>(f: F) -> Result<R, String>
+where
+    F: FnOnce(&X11PixelContext) -> Result<R, String>,
+{
     fix_x11_sudo_env();
-
     use libc::{RTLD_LAZY, dlclose, dlopen, dlsym};
 
     thread_local! {
-        static X11_PIXEL_CTX: std::cell::RefCell<Option<Result<X11PixelContext, String>>> = std::cell::RefCell::new(None);
+        static X11_CTX: std::cell::RefCell<Option<Result<X11PixelContext, String>>> =
+            const { std::cell::RefCell::new(None) };
     }
 
-    X11_PIXEL_CTX.with(|ctx_cell| {
+    X11_CTX.with(|ctx_cell| {
         let mut ctx_opt = ctx_cell.borrow_mut();
         if ctx_opt.is_none() {
             unsafe {
@@ -1968,48 +2404,156 @@ fn get_screen_pixel(x: i32, y: i32) -> Result<(u8, u8, u8), String> {
         }
 
         match ctx_opt.as_ref().unwrap() {
-            Ok(x11) => unsafe {
-                let image = (x11.xgetimage)(x11.display, x11.root, x, y, 1, 1, !0, 2);
-                if image.is_null() {
-                    return Err("Coordinates out of bounds or invalid drawable".into());
-                }
-
-                let pixel = ((*image).f.get_pixel)(image, 0, 0);
-
-                let rm = (*image).red_mask;
-                let gm = (*image).green_mask;
-                let bm = (*image).blue_mask;
-
-                let r_shift = rm.trailing_zeros();
-                let r_max = rm >> r_shift;
-                let r = if r_max > 0 {
-                    (((pixel & rm) >> r_shift) * 255 / r_max) as u8
-                } else {
-                    0
-                };
-
-                let g_shift = gm.trailing_zeros();
-                let g_max = gm >> g_shift;
-                let g = if g_max > 0 {
-                    (((pixel & gm) >> g_shift) * 255 / g_max) as u8
-                } else {
-                    0
-                };
-
-                let b_shift = bm.trailing_zeros();
-                let b_max = bm >> b_shift;
-                let b = if b_max > 0 {
-                    (((pixel & bm) >> b_shift) * 255 / b_max) as u8
-                } else {
-                    0
-                };
-
-                ((*image).f.destroy_image)(image);
-
-                Ok((r, g, b))
-            },
+            Ok(x11) => f(x11),
             Err(e) => Err(e.clone()),
         }
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn parse_ppm_p6(data: &[u8]) -> Result<(usize, usize, &[u8]), String> {
+    let mut i = 0;
+    let skip_ws_and_comments = |data: &[u8], idx: &mut usize| {
+        while *idx < data.len() {
+            if data[*idx] == b'#' {
+                while *idx < data.len() && data[*idx] != b'\n' {
+                    *idx += 1;
+                }
+            } else if data[*idx].is_ascii_whitespace() {
+                *idx += 1;
+            } else {
+                break;
+            }
+        }
+    };
+    let read_token = |data: &[u8], idx: &mut usize| -> Option<String> {
+        skip_ws_and_comments(data, idx);
+        let start = *idx;
+        while *idx < data.len() && !data[*idx].is_ascii_whitespace() && data[*idx] != b'#' {
+            *idx += 1;
+        }
+        if *idx > start {
+            Some(String::from_utf8_lossy(&data[start..*idx]).into_owned())
+        } else {
+            None
+        }
+    };
+
+    if read_token(data, &mut i).as_deref() != Some("P6") {
+        return Err("Invalid PPM header from grim".to_string());
+    }
+    let w: usize = read_token(data, &mut i)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| "Invalid PPM width from grim".to_string())?;
+    let h: usize = read_token(data, &mut i)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| "Invalid PPM height from grim".to_string())?;
+    let maxval: usize = read_token(data, &mut i)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| "Invalid PPM maxval from grim".to_string())?;
+    if maxval != 255 {
+        return Err("Unsupported PPM bit depth from grim".to_string());
+    }
+    if i >= data.len() || !data[i].is_ascii_whitespace() {
+        return Err("Malformed PPM pixel offset".to_string());
+    }
+    i += 1;
+    let needed = w.saturating_mul(h).saturating_mul(3);
+    if data.len() < i + needed {
+        return Err("Truncated PPM data from grim".to_string());
+    }
+    Ok((w, h, &data[i..i + needed]))
+}
+
+#[cfg(target_os = "linux")]
+fn capture_wayland_grim_ppm(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+) -> Result<Option<(usize, usize, Vec<u8>)>, String> {
+    if w <= 0 || h <= 0 {
+        return Ok(None);
+    }
+    let geom = format!("{},{} {}x{}", x, y, w, h);
+    let output = build_clipboard_cmd("grim", &["-g", &geom, "-s", "1", "-t", "ppm", "-"])
+        .output()
+        .map_err(|e| {
+            format!(
+                "Wayland screen capture requires 'grim' (supported on wlroots compositors): {}",
+                e
+            )
+        })?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let lower = stderr.to_lowercase();
+        if lower.contains("intersect") || lower.contains("outside") {
+            return Ok(None);
+        }
+        return Err(format!("grim failed: {}", stderr.trim()));
+    }
+
+    let (pw, ph, rgb_slice) = parse_ppm_p6(&output.stdout)?;
+    Ok(Some((pw, ph, rgb_slice.to_vec())))
+}
+
+#[cfg(target_os = "linux")]
+fn get_screen_pixel(x: i32, y: i32) -> Result<(u8, u8, u8), String> {
+    if is_wayland_session() {
+        match capture_wayland_grim_ppm(x, y, 1, 1)? {
+            Some((_, _, rgb)) if rgb.len() >= 3 => return Ok((rgb[0], rgb[1], rgb[2])),
+            _ => return Err("Coordinates out of bounds".into()),
+        }
+    }
+
+    with_x11_ctx(|x11| unsafe {
+        let mut attr: XWindowAttributes = std::mem::zeroed();
+        if (x11.xgetwindowattributes)(x11.display, x11.root, &mut attr) == 0 {
+            return Err("Failed to get root window attributes".into());
+        }
+        if x < 0 || y < 0 || x >= attr.width || y >= attr.height {
+            return Err("Coordinates out of bounds".into());
+        }
+
+        let image = (x11.xgetimage)(x11.display, x11.root, x, y, 1, 1, !0, 2);
+        if image.is_null() {
+            return Err("Coordinates out of bounds or invalid drawable".into());
+        }
+
+        let pixel = ((*image).f.get_pixel)(image, 0, 0);
+
+        let rm = (*image).red_mask;
+        let gm = (*image).green_mask;
+        let bm = (*image).blue_mask;
+
+        let r_shift = rm.trailing_zeros();
+        let r_max = rm >> r_shift;
+        let r = if r_max > 0 {
+            (((pixel & rm) >> r_shift) * 255 / r_max) as u8
+        } else {
+            0
+        };
+
+        let g_shift = gm.trailing_zeros();
+        let g_max = gm >> g_shift;
+        let g = if g_max > 0 {
+            (((pixel & gm) >> g_shift) * 255 / g_max) as u8
+        } else {
+            0
+        };
+
+        let b_shift = bm.trailing_zeros();
+        let b_max = bm >> b_shift;
+        let b = if b_max > 0 {
+            (((pixel & bm) >> b_shift) * 255 / b_max) as u8
+        } else {
+            0
+        };
+
+        ((*image).f.destroy_image)(image);
+
+        Ok((r, g, b))
     })
 }
 
@@ -2018,69 +2562,7 @@ fn get_screen_pixel(_x: i32, _y: i32) -> Result<(u8, u8, u8), String> {
     Err("getpixel is not supported on this OS".to_string())
 }
 
-pub const BASE64_ALPHABET: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-pub fn encode_base64(data: &[u8]) -> String {
-    let mut result = String::with_capacity((data.len() + 2) / 3 * 4);
-    let mut i = 0;
-    while i < data.len() {
-        let b1 = data[i];
-        let b2 = if i + 1 < data.len() { data[i + 1] } else { 0 };
-        let b3 = if i + 2 < data.len() { data[i + 2] } else { 0 };
-
-        let idx1 = b1 >> 2;
-        let idx2 = ((b1 & 0b00000011) << 4) | (b2 >> 4);
-        let idx3 = ((b2 & 0b00001111) << 2) | (b3 >> 6);
-        let idx4 = b3 & 0b00111111;
-
-        result.push(BASE64_ALPHABET[idx1 as usize] as char);
-        result.push(BASE64_ALPHABET[idx2 as usize] as char);
-
-        if i + 1 < data.len() {
-            result.push(BASE64_ALPHABET[idx3 as usize] as char);
-        } else {
-            result.push('=');
-        }
-
-        if i + 2 < data.len() {
-            result.push(BASE64_ALPHABET[idx4 as usize] as char);
-        } else {
-            result.push('=');
-        }
-        i += 3;
-    }
-    result
-}
-
-fn decode_base64(encoded: &str) -> Result<Vec<u8>, String> {
-    let mut result = Vec::new();
-    let mut buffer = 0u32;
-    let mut bits_in_buffer = 0;
-
-    for c in encoded.chars() {
-        if c == '=' {
-            break;
-        }
-        if c.is_whitespace() {
-            continue;
-        }
-        let val = match c {
-            'A'..='Z' => c as u32 - 'A' as u32,
-            'a'..='z' => c as u32 - 'a' as u32 + 26,
-            '0'..='9' => c as u32 - '0' as u32 + 52,
-            '+' => 62,
-            '/' => 63,
-            _ => return Err(format!("Invalid base64 character: {}", c)),
-        };
-        buffer = (buffer << 6) | val;
-        bits_in_buffer += 6;
-        if bits_in_buffer >= 8 {
-            bits_in_buffer -= 8;
-            result.push((buffer >> bits_in_buffer) as u8);
-        }
-    }
-    Ok(result)
-}
+type ImgCache = Arc<Mutex<Vec<(String, Arc<CachedImage>)>>>;
 
 #[cfg(windows)]
 fn search_screen_image(
@@ -2088,163 +2570,36 @@ fn search_screen_image(
     ry: i32,
     rw: i32,
     rh: i32,
-    img_rgba: &[u8],
-    img_w: i32,
-    img_h: i32,
+    cached: &CachedImage,
     tol: u8,
 ) -> Result<Option<(i32, i32)>, String> {
-    let (screen_w, screen_h) = get_screen_size()?;
-    let sx = rx.clamp(0, screen_w - 1);
-    let sy = ry.clamp(0, screen_h - 1);
-    let sw = (rx + rw).clamp(0, screen_w) - sx;
-    let sh = (ry + rh).clamp(0, screen_h) - sy;
+    let img_w = cached.rgba.width() as i32;
+    let img_h = cached.rgba.height() as i32;
+    let ordered_t_pixels = cached.ordered_template_pixels();
+    if ordered_t_pixels.is_empty() || img_w <= 0 || img_h <= 0 {
+        return Ok(None);
+    }
+
+    let (vx, vy, vw, vh) = get_virtual_screen_bounds()?;
+    let sx = rx.max(vx);
+    let sy = ry.max(vy);
+    let ex = (rx + rw).min(vx + vw);
+    let ey = (ry + rh).min(vy + vh);
+    let sw = ex - sx;
+    let sh = ey - sy;
 
     if sw < img_w || sh < img_h || sw <= 0 || sh <= 0 {
         return Ok(None);
     }
 
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn GetDC(hWnd: isize) -> isize;
-        fn ReleaseDC(hWnd: isize, hDC: isize) -> i32;
-    }
-    #[link(name = "gdi32")]
-    unsafe extern "system" {
-        fn CreateCompatibleDC(hdc: isize) -> isize;
-        fn CreateCompatibleBitmap(hdc: isize, cx: i32, cy: i32) -> isize;
-        fn SelectObject(hdc: isize, h: isize) -> isize;
-        fn DeleteObject(ho: isize) -> i32;
-        fn DeleteDC(hdc: isize) -> i32;
-        fn BitBlt(
-            hdc: isize,
-            x: i32,
-            y: i32,
-            cx: i32,
-            cy: i32,
-            hdcSrc: isize,
-            x1: i32,
-            y1: i32,
-            rop: u32,
-        ) -> i32;
-        fn GetDIBits(
-            hdc: isize,
-            hbm: isize,
-            start: u32,
-            cLines: u32,
-            lpvBits: *mut u32,
-            lpbmi: *mut BITMAPINFO,
-            colorUse: u32,
-        ) -> i32;
-    }
-
-    #[allow(non_snake_case)]
-    #[repr(C)]
-    struct BITMAPINFOHEADER {
-        biSize: u32,
-        biWidth: i32,
-        biHeight: i32,
-        biPlanes: u16,
-        biBitCount: u16,
-        biCompression: u32,
-        biSizeImage: u32,
-        biXPelsPerMeter: i32,
-        biYPelsPerMeter: i32,
-        biClrUsed: u32,
-        biClrImportant: u32,
-    }
-
-    #[allow(non_snake_case)]
-    #[repr(C)]
-    struct BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER,
-        bmiColors: [u32; 1],
-    }
-
-    unsafe {
-        let hdc_screen = GetDC(0);
-        if hdc_screen == 0 {
-            return Err("Failed to get screen DC".into());
-        }
-        let hdc_mem = CreateCompatibleDC(hdc_screen);
-        let hbm = CreateCompatibleBitmap(hdc_screen, sw, sh);
-
-        if hdc_mem == 0 || hbm == 0 {
-            if hbm != 0 {
-                DeleteObject(hbm);
-            }
-            if hdc_mem != 0 {
-                DeleteDC(hdc_mem);
-            }
-            ReleaseDC(0, hdc_screen);
-            return Err("Failed to create GDI objects".into());
-        }
-
-        let old_obj = SelectObject(hdc_mem, hbm);
-        BitBlt(hdc_mem, 0, 0, sw, sh, hdc_screen, sx, sy, 0x00CC0020);
-
-        let mut bmi: BITMAPINFO = std::mem::zeroed();
-        bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-        bmi.bmiHeader.biWidth = sw;
-        bmi.bmiHeader.biHeight = -sh;
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 32;
-        bmi.bmiHeader.biCompression = 0;
-
-        let mut pixels = vec![0u32; (sw * sh) as usize];
-        let res = GetDIBits(hdc_mem, hbm, 0, sh as u32, pixels.as_mut_ptr(), &mut bmi, 0);
-
-        SelectObject(hdc_mem, old_obj);
-        DeleteObject(hbm);
-        DeleteDC(hdc_mem);
-        ReleaseDC(0, hdc_screen);
-
-        if res == 0 {
-            return Err("Failed to get DIBits".into());
-        }
-
-        let mut t_pixels = Vec::with_capacity((img_w * img_h) as usize);
-        for r in 0..img_h {
-            for c in 0..img_w {
-                let i_idx = ((r * img_w + c) * 4) as usize;
-                let ia = img_rgba[i_idx + 3];
-                if ia > 128 {
-                    t_pixels.push((
-                        c,
-                        r,
-                        img_rgba[i_idx],
-                        img_rgba[i_idx + 1],
-                        img_rgba[i_idx + 2],
-                    ));
-                }
-            }
-        }
-
-        if t_pixels.is_empty() {
-            return Ok(None);
-        }
-
-        let mut ordered_t_pixels = Vec::with_capacity(t_pixels.len());
-        if t_pixels.len() > 20 {
-            let step = t_pixels.len() / 20;
-            for i in 0..20 {
-                ordered_t_pixels.push(t_pixels[i * step]);
-            }
-            for i in 0..t_pixels.len() {
-                if i % step != 0 || i >= 20 * step {
-                    ordered_t_pixels.push(t_pixels[i]);
-                }
-            }
-        } else {
-            ordered_t_pixels = t_pixels;
-        }
-
+    win_gdi::with_capture(|ctx| {
+        let pixels = ctx.capture(sx, sy, sw, sh)?;
         let mut ordered_t_offsets = Vec::with_capacity(ordered_t_pixels.len());
-        for tp in &ordered_t_pixels {
+        for tp in ordered_t_pixels {
             ordered_t_offsets.push((tp.1 * sw + tp.0, tp.2, tp.3, tp.4));
         }
 
         let tp0 = ordered_t_offsets[0];
-
         for row in 0..=(sh - img_h) {
             let row_offset = row * sw;
             for col in 0..=(sw - img_w) {
@@ -2280,8 +2635,8 @@ fn search_screen_image(
                 }
             }
         }
-    }
-    Ok(None)
+        Ok(None)
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -2290,259 +2645,195 @@ fn search_screen_image(
     ry: i32,
     rw: i32,
     rh: i32,
-    img_rgba: &[u8],
-    img_w: i32,
-    img_h: i32,
+    cached: &CachedImage,
     tol: u8,
 ) -> Result<Option<(i32, i32)>, String> {
+    let img_w = cached.rgba.width() as i32;
+    let img_h = cached.rgba.height() as i32;
+    let ordered_t_pixels = cached.ordered_template_pixels();
+    if ordered_t_pixels.is_empty() || img_w <= 0 || img_h <= 0 || rw < img_w || rh < img_h {
+        return Ok(None);
+    }
+
     if is_wayland_session() {
-        return Err("imgsearch is not supported on Wayland".to_string());
-    }
+        let Some((sw_u, sh_u, rgb)) = capture_wayland_grim_ppm(rx, ry, rw, rh)? else {
+            return Ok(None);
+        };
+        let sw = sw_u as i32;
+        let sh = sh_u as i32;
+        if sw < img_w || sh < img_h {
+            return Ok(None);
+        }
 
-    fix_x11_sudo_env();
+        let mut ordered_t_offsets = Vec::with_capacity(ordered_t_pixels.len());
+        for tp in ordered_t_pixels {
+            ordered_t_offsets.push((((tp.1 * sw + tp.0) * 3) as usize, tp.2, tp.3, tp.4));
+        }
 
-    thread_local! {
-        static X11_IMG_CTX: std::cell::RefCell<Option<Result<X11PixelContext, String>>> = std::cell::RefCell::new(None);
-    }
-
-    X11_IMG_CTX.with(|ctx_cell| {
-        let mut ctx_opt = ctx_cell.borrow_mut();
-        if ctx_opt.is_none() {
-            unsafe {
-                use libc::{RTLD_LAZY, dlclose, dlopen, dlsym};
-                let lib = dlopen(b"libX11.so.6\0".as_ptr() as *const i8, RTLD_LAZY);
-                if lib.is_null() {
-                    let err = "Failed to load libX11.so.6".to_string();
-                    *ctx_opt = Some(Err(err.clone()));
-                    return Err(err);
-                }
-                let xopen = dlsym(lib, b"XOpenDisplay\0".as_ptr() as *const i8);
-                let xgetimage = dlsym(lib, b"XGetImage\0".as_ptr() as *const i8);
-                let xroot = dlsym(lib, b"XDefaultRootWindow\0".as_ptr() as *const i8);
-                let xgetattr = dlsym(lib, b"XGetWindowAttributes\0".as_ptr() as *const i8);
-
-                if xopen.is_null() || xgetimage.is_null() || xroot.is_null() || xgetattr.is_null() {
-                    dlclose(lib);
-                    let err = "Failed to load X11 symbols".to_string();
-                    *ctx_opt = Some(Err(err.clone()));
-                    return Err(err);
+        let tp0 = ordered_t_offsets[0];
+        for row in 0..=(sh - img_h) {
+            let row_byte = (row * sw * 3) as usize;
+            for col in 0..=(sw - img_w) {
+                let base_idx = row_byte + (col as usize) * 3;
+                let idx0 = base_idx + tp0.0;
+                if rgb[idx0].abs_diff(tp0.1) > tol
+                    || rgb[idx0 + 1].abs_diff(tp0.2) > tol
+                    || rgb[idx0 + 2].abs_diff(tp0.3) > tol
+                {
+                    continue;
                 }
 
-                let xopendisplay: extern "C" fn(*const i8) -> *mut libc::c_void =
-                    std::mem::transmute(xopen);
-                let xdefaultrootwindow: extern "C" fn(*mut libc::c_void) -> libc::c_ulong =
-                    std::mem::transmute(xroot);
-                let display = xopendisplay(std::ptr::null());
-                if display.is_null() {
-                    dlclose(lib);
-                    let err = "Failed to open X display".to_string();
-                    *ctx_opt = Some(Err(err.clone()));
-                    return Err(err);
+                let mut matches = true;
+                for tp in ordered_t_offsets.iter().skip(1) {
+                    let idx = base_idx + tp.0;
+                    if rgb[idx].abs_diff(tp.1) > tol
+                        || rgb[idx + 1].abs_diff(tp.2) > tol
+                        || rgb[idx + 2].abs_diff(tp.3) > tol
+                    {
+                        matches = false;
+                        break;
+                    }
                 }
-
-                let root = xdefaultrootwindow(display);
-                let xgetimage_fn: extern "C" fn(
-                    *mut libc::c_void,
-                    libc::c_ulong,
-                    i32,
-                    i32,
-                    u32,
-                    u32,
-                    libc::c_ulong,
-                    i32,
-                ) -> *mut XImage = std::mem::transmute(xgetimage);
-                let xgetwindowattributes_fn: extern "C" fn(
-                    *mut libc::c_void,
-                    libc::c_ulong,
-                    *mut XWindowAttributes,
-                ) -> i32 = std::mem::transmute(xgetattr);
-
-                *ctx_opt = Some(Ok(X11PixelContext {
-                    lib,
-                    display,
-                    root,
-                    xgetimage: xgetimage_fn,
-                    xgetwindowattributes: xgetwindowattributes_fn,
-                }));
+                if matches {
+                    return Ok(Some((rx + col, ry + row)));
+                }
             }
         }
+        return Ok(None);
+    }
 
-        match ctx_opt.as_ref().unwrap() {
-            Ok(x11) => unsafe {
-                let mut attr: XWindowAttributes = std::mem::zeroed();
-                if (x11.xgetwindowattributes)(x11.display, x11.root, &mut attr) == 0 {
-                    return Err("Failed to get root window attributes".into());
-                }
-
-                let screen_w = attr.width;
-                let screen_h = attr.height;
-                let sx = rx.clamp(0, screen_w - 1);
-                let sy = ry.clamp(0, screen_h - 1);
-                let sw = (rx + rw).clamp(0, screen_w) - sx;
-                let sh = (ry + rh).clamp(0, screen_h) - sy;
-
-                if sw < img_w || sh < img_h || sw <= 0 || sh <= 0 {
-                    return Ok(None);
-                }
-
-                let image =
-                    (x11.xgetimage)(x11.display, x11.root, sx, sy, sw as u32, sh as u32, !0, 2);
-                if image.is_null() {
-                    return Err("Failed to get image from X11".into());
-                }
-
-                let rm = (*image).red_mask;
-                let gm = (*image).green_mask;
-                let bm = (*image).blue_mask;
-
-                let r_shift = rm.trailing_zeros();
-                let r_max = rm >> r_shift;
-                let g_shift = gm.trailing_zeros();
-                let g_max = gm >> g_shift;
-                let b_shift = bm.trailing_zeros();
-                let b_max = bm >> b_shift;
-
-                let mut t_pixels = Vec::with_capacity((img_w * img_h) as usize);
-                for r in 0..img_h {
-                    for c in 0..img_w {
-                        let i_idx = ((r * img_w + c) * 4) as usize;
-                        let ia = img_rgba[i_idx + 3];
-                        if ia > 128 {
-                            t_pixels.push((
-                                c,
-                                r,
-                                img_rgba[i_idx],
-                                img_rgba[i_idx + 1],
-                                img_rgba[i_idx + 2],
-                            ));
-                        }
-                    }
-                }
-
-                if t_pixels.is_empty() {
-                    ((*image).f.destroy_image)(image);
-                    return Ok(None);
-                }
-
-                let mut ordered_t_pixels = Vec::with_capacity(t_pixels.len());
-                if t_pixels.len() > 20 {
-                    let step = t_pixels.len() / 20;
-                    for i in 0..20 {
-                        ordered_t_pixels.push(t_pixels[i * step]);
-                    }
-                    for i in 0..t_pixels.len() {
-                        if i % step != 0 || i >= 20 * step {
-                            ordered_t_pixels.push(t_pixels[i]);
-                        }
-                    }
-                } else {
-                    ordered_t_pixels = t_pixels;
-                }
-
-                let data_ptr = (*image).data as *const u8;
-                let bpl = (*image).bytes_per_line;
-                let bpp = (*image).bits_per_pixel;
-                let get_pixel_fn = (*image).f.get_pixel;
-
-                let mut ordered_t_offsets = Vec::with_capacity(ordered_t_pixels.len());
-                for tp in &ordered_t_pixels {
-                    ordered_t_offsets.push((tp.1 * bpl + tp.0 * 4, tp.0, tp.1, tp.2, tp.3, tp.4));
-                }
-
-                let tp0 = ordered_t_offsets[0];
-
-                for row in 0..=(sh - img_h) {
-                    let row_bpl = row * bpl;
-                    for col in 0..=(sw - img_w) {
-                        let p0 = if bpp == 32 {
-                            let offset = (row_bpl + col * 4 + tp0.0) as isize;
-                            std::ptr::read_unaligned(data_ptr.offset(offset) as *const u32)
-                                as libc::c_ulong
-                        } else {
-                            (get_pixel_fn)(image, col + tp0.1, row + tp0.2)
-                        };
-
-                        let sr0 = if r_max > 0 {
-                            (((p0 & rm) >> r_shift) * 255 / r_max) as u8
-                        } else {
-                            0
-                        };
-                        let sg0 = if g_max > 0 {
-                            (((p0 & gm) >> g_shift) * 255 / g_max) as u8
-                        } else {
-                            0
-                        };
-                        let sb0 = if b_max > 0 {
-                            (((p0 & bm) >> b_shift) * 255 / b_max) as u8
-                        } else {
-                            0
-                        };
-
-                        if sr0.abs_diff(tp0.3) > tol
-                            || sg0.abs_diff(tp0.4) > tol
-                            || sb0.abs_diff(tp0.5) > tol
-                        {
-                            continue;
-                        }
-
-                        let mut matches = true;
-                        for tp in ordered_t_offsets.iter().skip(1) {
-                            let p = if bpp == 32 {
-                                let offset = (row_bpl + col * 4 + tp.0) as isize;
-                                std::ptr::read_unaligned(data_ptr.offset(offset) as *const u32)
-                                    as libc::c_ulong
-                            } else {
-                                (get_pixel_fn)(image, col + tp.1, row + tp.2)
-                            };
-
-                            let sr = if r_max > 0 {
-                                (((p & rm) >> r_shift) * 255 / r_max) as u8
-                            } else {
-                                0
-                            };
-                            let sg = if g_max > 0 {
-                                (((p & gm) >> g_shift) * 255 / g_max) as u8
-                            } else {
-                                0
-                            };
-                            let sb = if b_max > 0 {
-                                (((p & bm) >> b_shift) * 255 / b_max) as u8
-                            } else {
-                                0
-                            };
-
-                            if sr.abs_diff(tp.3) > tol
-                                || sg.abs_diff(tp.4) > tol
-                                || sb.abs_diff(tp.5) > tol
-                            {
-                                matches = false;
-                                break;
-                            }
-                        }
-                        if matches {
-                            ((*image).f.destroy_image)(image);
-                            return Ok(Some((sx + col, sy + row)));
-                        }
-                    }
-                }
-                ((*image).f.destroy_image)(image);
-                Ok(None)
-            },
-            Err(e) => Err(e.clone()),
+    with_x11_ctx(|x11| unsafe {
+        let mut attr: XWindowAttributes = std::mem::zeroed();
+        if (x11.xgetwindowattributes)(x11.display, x11.root, &mut attr) == 0 {
+            return Err("Failed to get root window attributes".into());
         }
+
+        let screen_w = attr.width;
+        let screen_h = attr.height;
+        let sx = rx.max(0);
+        let sy = ry.max(0);
+        let ex = (rx + rw).min(screen_w);
+        let ey = (ry + rh).min(screen_h);
+        let sw = ex - sx;
+        let sh = ey - sy;
+
+        if sw < img_w || sh < img_h || sw <= 0 || sh <= 0 {
+            return Ok(None);
+        }
+
+        let image = (x11.xgetimage)(x11.display, x11.root, sx, sy, sw as u32, sh as u32, !0, 2);
+        if image.is_null() {
+            return Err("Failed to get image from X11".into());
+        }
+
+        let rm = (*image).red_mask;
+        let gm = (*image).green_mask;
+        let bm = (*image).blue_mask;
+
+        let r_shift = rm.trailing_zeros();
+        let r_max = rm >> r_shift;
+        let g_shift = gm.trailing_zeros();
+        let g_max = gm >> g_shift;
+        let b_shift = bm.trailing_zeros();
+        let b_max = bm >> b_shift;
+
+        let data_ptr = (*image).data as *const u8;
+        let bpl = (*image).bytes_per_line;
+        let bpp = (*image).bits_per_pixel;
+        let fast32 = bpp == 32 && (*image).byte_order == 0;
+        let get_pixel_fn = (*image).f.get_pixel;
+
+        let mut ordered_t_offsets = Vec::with_capacity(ordered_t_pixels.len());
+        for tp in ordered_t_pixels {
+            ordered_t_offsets.push((tp.1 * bpl + tp.0 * 4, tp.0, tp.1, tp.2, tp.3, tp.4));
+        }
+
+        let tp0 = ordered_t_offsets[0];
+
+        for row in 0..=(sh - img_h) {
+            let row_bpl = row * bpl;
+            for col in 0..=(sw - img_w) {
+                let p0 = if fast32 {
+                    let offset = (row_bpl + col * 4 + tp0.0) as isize;
+                    std::ptr::read_unaligned(data_ptr.offset(offset) as *const u32) as libc::c_ulong
+                } else {
+                    (get_pixel_fn)(image, col + tp0.1, row + tp0.2)
+                };
+
+                let sr0 = if r_max > 0 {
+                    (((p0 & rm) >> r_shift) * 255 / r_max) as u8
+                } else {
+                    0
+                };
+                let sg0 = if g_max > 0 {
+                    (((p0 & gm) >> g_shift) * 255 / g_max) as u8
+                } else {
+                    0
+                };
+                let sb0 = if b_max > 0 {
+                    (((p0 & bm) >> b_shift) * 255 / b_max) as u8
+                } else {
+                    0
+                };
+
+                if sr0.abs_diff(tp0.3) > tol
+                    || sg0.abs_diff(tp0.4) > tol
+                    || sb0.abs_diff(tp0.5) > tol
+                {
+                    continue;
+                }
+
+                let mut matches = true;
+                for tp in ordered_t_offsets.iter().skip(1) {
+                    let p = if fast32 {
+                        let offset = (row_bpl + col * 4 + tp.0) as isize;
+                        std::ptr::read_unaligned(data_ptr.offset(offset) as *const u32)
+                            as libc::c_ulong
+                    } else {
+                        (get_pixel_fn)(image, col + tp.1, row + tp.2)
+                    };
+
+                    let sr = if r_max > 0 {
+                        (((p & rm) >> r_shift) * 255 / r_max) as u8
+                    } else {
+                        0
+                    };
+                    let sg = if g_max > 0 {
+                        (((p & gm) >> g_shift) * 255 / g_max) as u8
+                    } else {
+                        0
+                    };
+                    let sb = if b_max > 0 {
+                        (((p & bm) >> b_shift) * 255 / b_max) as u8
+                    } else {
+                        0
+                    };
+
+                    if sr.abs_diff(tp.3) > tol || sg.abs_diff(tp.4) > tol || sb.abs_diff(tp.5) > tol
+                    {
+                        matches = false;
+                        break;
+                    }
+                }
+                if matches {
+                    ((*image).f.destroy_image)(image);
+                    return Ok(Some((sx + col, sy + row)));
+                }
+            }
+        }
+        ((*image).f.destroy_image)(image);
+        Ok(None)
     })
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
 fn search_screen_image(
-    rx: i32,
-    ry: i32,
-    rw: i32,
-    rh: i32,
-    img_rgba: &[u8],
-    img_w: i32,
-    img_h: i32,
-    tol: u8,
+    _rx: i32,
+    _ry: i32,
+    _rw: i32,
+    _rh: i32,
+    _cached: &CachedImage,
+    _tol: u8,
 ) -> Result<Option<(i32, i32)>, String> {
     Err("imgsearch is not supported on this OS".to_string())
 }
@@ -2562,123 +2853,35 @@ fn search_screen_pixels(
         return Ok(None);
     }
 
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn GetDC(hWnd: isize) -> isize;
-        fn ReleaseDC(hWnd: isize, hDC: isize) -> i32;
+    let (vx, vy, vw, vh) = get_virtual_screen_bounds()?;
+    let sx = x.max(vx);
+    let sy = y.max(vy);
+    let ex = (x + w).min(vx + vw);
+    let ey = (y + h).min(vy + vh);
+    let sw = ex - sx;
+    let sh = ey - sy;
+
+    if sw <= 0 || sh <= 0 {
+        return Ok(None);
     }
 
-    #[link(name = "gdi32")]
-    unsafe extern "system" {
-        fn CreateCompatibleDC(hdc: isize) -> isize;
-        fn CreateCompatibleBitmap(hdc: isize, cx: i32, cy: i32) -> isize;
-        fn SelectObject(hdc: isize, h: isize) -> isize;
-        fn DeleteObject(ho: isize) -> i32;
-        fn DeleteDC(hdc: isize) -> i32;
-        fn BitBlt(
-            hdc: isize,
-            x: i32,
-            y: i32,
-            cx: i32,
-            cy: i32,
-            hdcSrc: isize,
-            x1: i32,
-            y1: i32,
-            rop: u32,
-        ) -> i32;
-        fn GetDIBits(
-            hdc: isize,
-            hbm: isize,
-            start: u32,
-            cLines: u32,
-            lpvBits: *mut u32,
-            lpbmi: *mut BITMAPINFO,
-            colorUse: u32,
-        ) -> i32;
-    }
-
-    #[allow(non_snake_case)]
-    #[repr(C)]
-    struct BITMAPINFOHEADER {
-        biSize: u32,
-        biWidth: i32,
-        biHeight: i32,
-        biPlanes: u16,
-        biBitCount: u16,
-        biCompression: u32,
-        biSizeImage: u32,
-        biXPelsPerMeter: i32,
-        biYPelsPerMeter: i32,
-        biClrUsed: u32,
-        biClrImportant: u32,
-    }
-
-    #[allow(non_snake_case)]
-    #[repr(C)]
-    struct BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER,
-        bmiColors: [u32; 1],
-    }
-
-    unsafe {
-        let hdc_screen = GetDC(0);
-        if hdc_screen == 0 {
-            return Err("Failed to get screen DC".into());
-        }
-
-        let hdc_mem = CreateCompatibleDC(hdc_screen);
-        let hbm = CreateCompatibleBitmap(hdc_screen, w, h);
-
-        if hdc_mem == 0 || hbm == 0 {
-            if hbm != 0 {
-                DeleteObject(hbm);
-            }
-            if hdc_mem != 0 {
-                DeleteDC(hdc_mem);
-            }
-            ReleaseDC(0, hdc_screen);
-            return Err("Failed to create GDI objects".into());
-        }
-
-        let old_obj = SelectObject(hdc_mem, hbm);
-        BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, x, y, 0x00CC0020);
-
-        let mut bmi: BITMAPINFO = std::mem::zeroed();
-        bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-        bmi.bmiHeader.biWidth = w;
-        bmi.bmiHeader.biHeight = -h;
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 32;
-        bmi.bmiHeader.biCompression = 0;
-
-        let mut pixels = vec![0u32; (w * h) as usize];
-        let res = GetDIBits(hdc_mem, hbm, 0, h as u32, pixels.as_mut_ptr(), &mut bmi, 0);
-
-        SelectObject(hdc_mem, old_obj);
-        DeleteObject(hbm);
-        DeleteDC(hdc_mem);
-        ReleaseDC(0, hdc_screen);
-
-        if res == 0 {
-            return Err("Failed to get DIBits".into());
-        }
-
-        for row in 0..h {
-            for col in 0..w {
-                let idx = (row * w + col) as usize;
-                let p = pixels[idx];
-
+    win_gdi::with_capture(|ctx| {
+        let pixels = ctx.capture(sx, sy, sw, sh)?;
+        for row in 0..sh {
+            let row_offset = (row * sw) as usize;
+            for col in 0..sw {
+                let p = pixels[row_offset + col as usize];
                 let b = (p & 0xFF) as u8;
                 let g = ((p >> 8) & 0xFF) as u8;
                 let r = ((p >> 16) & 0xFF) as u8;
 
                 if r.abs_diff(tr) <= tol && g.abs_diff(tg) <= tol && b.abs_diff(tb) <= tol {
-                    return Ok(Some((x + col, y + row)));
+                    return Ok(Some((sx + col, sy + row)));
                 }
             }
         }
-    }
-    Ok(None)
+        Ok(None)
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -2697,173 +2900,117 @@ fn search_screen_pixels(
     }
 
     if is_wayland_session() {
-        return Err("pixelsearch is not supported on Wayland".to_string());
+        let Some((sw_u, sh_u, rgb)) = capture_wayland_grim_ppm(x, y, w, h)? else {
+            return Ok(None);
+        };
+        let sw = sw_u as i32;
+        let sh = sh_u as i32;
+        for row in 0..sh {
+            let row_byte = (row * sw * 3) as usize;
+            for col in 0..sw {
+                let idx = row_byte + (col as usize) * 3;
+                if rgb[idx].abs_diff(tr) <= tol
+                    && rgb[idx + 1].abs_diff(tg) <= tol
+                    && rgb[idx + 2].abs_diff(tb) <= tol
+                {
+                    return Ok(Some((x + col, y + row)));
+                }
+            }
+        }
+        return Ok(None);
     }
 
-    fix_x11_sudo_env();
+    with_x11_ctx(|x11| unsafe {
+        let mut attr: XWindowAttributes = std::mem::zeroed();
+        if (x11.xgetwindowattributes)(x11.display, x11.root, &mut attr) == 0 {
+            return Err("Failed to get root window attributes".into());
+        }
 
-    thread_local! {
-        static X11_SEARCH_CTX: std::cell::RefCell<Option<Result<X11PixelContext, String>>> = std::cell::RefCell::new(None);
-    }
+        let screen_w = attr.width;
+        let screen_h = attr.height;
 
-    X11_SEARCH_CTX.with(|ctx_cell| {
-        let mut ctx_opt = ctx_cell.borrow_mut();
-        if ctx_opt.is_none() {
-            unsafe {
-                use libc::{RTLD_LAZY, dlclose, dlopen, dlsym};
-                let lib = dlopen(b"libX11.so.6\0".as_ptr() as *const i8, RTLD_LAZY);
-                if lib.is_null() {
-                    let err = "Failed to load libX11.so.6".to_string();
-                    *ctx_opt = Some(Err(err.clone()));
-                    return Err(err);
+        let start_x = x.max(0);
+        let start_y = y.max(0);
+        let end_x = (x + w).min(screen_w);
+        let end_y = (y + h).min(screen_h);
+
+        let actual_w = end_x - start_x;
+        let actual_h = end_y - start_y;
+
+        if actual_w <= 0 || actual_h <= 0 {
+            return Ok(None);
+        }
+
+        let image = (x11.xgetimage)(
+            x11.display,
+            x11.root,
+            start_x,
+            start_y,
+            actual_w as u32,
+            actual_h as u32,
+            !0,
+            2,
+        );
+        if image.is_null() {
+            return Err("Failed to get image from X11".into());
+        }
+
+        let rm = (*image).red_mask;
+        let gm = (*image).green_mask;
+        let bm = (*image).blue_mask;
+
+        let r_shift = rm.trailing_zeros();
+        let r_max = rm >> r_shift;
+        let g_shift = gm.trailing_zeros();
+        let g_max = gm >> g_shift;
+        let b_shift = bm.trailing_zeros();
+        let b_max = bm >> b_shift;
+
+        let mut found = None;
+
+        let data_ptr = (*image).data as *const u8;
+        let bpl = (*image).bytes_per_line;
+        let bpp = (*image).bits_per_pixel;
+        let fast32 = bpp == 32 && (*image).byte_order == 0;
+        let get_pixel_fn = (*image).f.get_pixel;
+
+        for row in 0..actual_h {
+            for col in 0..actual_w {
+                let pixel = if fast32 {
+                    let offset = (row * bpl + col * 4) as isize;
+                    std::ptr::read_unaligned(data_ptr.offset(offset) as *const u32) as libc::c_ulong
+                } else {
+                    (get_pixel_fn)(image, col, row)
+                };
+
+                let r = if r_max > 0 {
+                    (((pixel & rm) >> r_shift) * 255 / r_max) as u8
+                } else {
+                    0
+                };
+                let g = if g_max > 0 {
+                    (((pixel & gm) >> g_shift) * 255 / g_max) as u8
+                } else {
+                    0
+                };
+                let b = if b_max > 0 {
+                    (((pixel & bm) >> b_shift) * 255 / b_max) as u8
+                } else {
+                    0
+                };
+
+                if r.abs_diff(tr) <= tol && g.abs_diff(tg) <= tol && b.abs_diff(tb) <= tol {
+                    found = Some((start_x + col, start_y + row));
+                    break;
                 }
-                let xopen = dlsym(lib, b"XOpenDisplay\0".as_ptr() as *const i8);
-                let xgetimage = dlsym(lib, b"XGetImage\0".as_ptr() as *const i8);
-                let xroot = dlsym(lib, b"XDefaultRootWindow\0".as_ptr() as *const i8);
-                let xgetattr = dlsym(lib, b"XGetWindowAttributes\0".as_ptr() as *const i8);
-
-                if xopen.is_null() || xgetimage.is_null() || xroot.is_null() || xgetattr.is_null() {
-                    dlclose(lib);
-                    let err = "Failed to load X11 symbols".to_string();
-                    *ctx_opt = Some(Err(err.clone()));
-                    return Err(err);
-                }
-
-                let xopendisplay: extern "C" fn(*const i8) -> *mut libc::c_void =
-                    std::mem::transmute(xopen);
-                let xdefaultrootwindow: extern "C" fn(*mut libc::c_void) -> libc::c_ulong =
-                    std::mem::transmute(xroot);
-                let display = xopendisplay(std::ptr::null());
-                if display.is_null() {
-                    dlclose(lib);
-                    let err = "Failed to open X display".to_string();
-                    *ctx_opt = Some(Err(err.clone()));
-                    return Err(err);
-                }
-
-                let root = xdefaultrootwindow(display);
-                let xgetimage_fn: extern "C" fn(
-                    *mut libc::c_void,
-                    libc::c_ulong,
-                    i32,
-                    i32,
-                    u32,
-                    u32,
-                    libc::c_ulong,
-                    i32,
-                ) -> *mut XImage = std::mem::transmute(xgetimage);
-
-                let xgetwindowattributes_fn: extern "C" fn(
-                    *mut libc::c_void,
-                    libc::c_ulong,
-                    *mut XWindowAttributes,
-                ) -> i32 = std::mem::transmute(xgetattr);
-
-                *ctx_opt = Some(Ok(X11PixelContext {
-                    lib,
-                    display,
-                    root,
-                    xgetimage: xgetimage_fn,
-                    xgetwindowattributes: xgetwindowattributes_fn,
-                }));
+            }
+            if found.is_some() {
+                break;
             }
         }
 
-        match ctx_opt.as_ref().unwrap() {
-            Ok(x11) => unsafe {
-                let mut attr: XWindowAttributes = std::mem::zeroed();
-                if (x11.xgetwindowattributes)(x11.display, x11.root, &mut attr) == 0 {
-                    return Err("Failed to get root window attributes".into());
-                }
-
-                let screen_w = attr.width;
-                let screen_h = attr.height;
-
-                let start_x = x.clamp(0, screen_w - 1);
-                let start_y = y.clamp(0, screen_h - 1);
-                let end_x = (x + w).clamp(0, screen_w);
-                let end_y = (y + h).clamp(0, screen_h);
-
-                let actual_w = end_x - start_x;
-                let actual_h = end_y - start_y;
-
-                if actual_w <= 0 || actual_h <= 0 {
-                    return Ok(None);
-                }
-
-                let image = (x11.xgetimage)(
-                    x11.display,
-                    x11.root,
-                    start_x,
-                    start_y,
-                    actual_w as u32,
-                    actual_h as u32,
-                    !0,
-                    2,
-                );
-                if image.is_null() {
-                    return Err("Failed to get image from X11".into());
-                }
-
-                let rm = (*image).red_mask;
-                let gm = (*image).green_mask;
-                let bm = (*image).blue_mask;
-
-                let r_shift = rm.trailing_zeros();
-                let r_max = rm >> r_shift;
-                let g_shift = gm.trailing_zeros();
-                let g_max = gm >> g_shift;
-                let b_shift = bm.trailing_zeros();
-                let b_max = bm >> b_shift;
-
-                let mut found = None;
-
-                let data_ptr = (*image).data as *const u8;
-                let bpl = (*image).bytes_per_line;
-                let bpp = (*image).bits_per_pixel;
-                let get_pixel_fn = (*image).f.get_pixel;
-
-                for row in 0..actual_h {
-                    for col in 0..actual_w {
-                        let pixel = if bpp == 32 {
-                            let offset = (row * bpl + col * 4) as isize;
-                            std::ptr::read_unaligned(data_ptr.offset(offset) as *const u32)
-                                as libc::c_ulong
-                        } else {
-                            (get_pixel_fn)(image, col, row)
-                        };
-
-                        let r = if r_max > 0 {
-                            (((pixel & rm) >> r_shift) * 255 / r_max) as u8
-                        } else {
-                            0
-                        };
-                        let g = if g_max > 0 {
-                            (((pixel & gm) >> g_shift) * 255 / g_max) as u8
-                        } else {
-                            0
-                        };
-                        let b = if b_max > 0 {
-                            (((pixel & bm) >> b_shift) * 255 / b_max) as u8
-                        } else {
-                            0
-                        };
-
-                        if r.abs_diff(tr) <= tol && g.abs_diff(tg) <= tol && b.abs_diff(tb) <= tol {
-                            found = Some((start_x + col, start_y + row));
-                            break;
-                        }
-                    }
-                    if found.is_some() {
-                        break;
-                    }
-                }
-
-                ((*image).f.destroy_image)(image);
-                Ok(found)
-            },
-            Err(e) => Err(e.clone()),
-        }
+        ((*image).f.destroy_image)(image);
+        Ok(found)
     })
 }
 
@@ -2882,113 +3029,14 @@ fn search_screen_pixels(
 }
 
 #[cfg(windows)]
-pub fn snip_screen_png(x: i32, y: i32, w: i32, h: i32) -> Result<Vec<u8>, String> {
+fn snip_screen_rgba(x: i32, y: i32, w: i32, h: i32) -> Result<image::RgbaImage, String> {
     if w <= 0 || h <= 0 {
         return Err("Width and height must be positive".to_string());
     }
 
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn GetDC(hWnd: isize) -> isize;
-        fn ReleaseDC(hWnd: isize, hDC: isize) -> i32;
-    }
-
-    #[link(name = "gdi32")]
-    unsafe extern "system" {
-        fn CreateCompatibleDC(hdc: isize) -> isize;
-        fn CreateCompatibleBitmap(hdc: isize, cx: i32, cy: i32) -> isize;
-        fn SelectObject(hdc: isize, h: isize) -> isize;
-        fn DeleteObject(ho: isize) -> i32;
-        fn DeleteDC(hdc: isize) -> i32;
-        fn BitBlt(
-            hdc: isize,
-            x: i32,
-            y: i32,
-            cx: i32,
-            cy: i32,
-            hdcSrc: isize,
-            x1: i32,
-            y1: i32,
-            rop: u32,
-        ) -> i32;
-        fn GetDIBits(
-            hdc: isize,
-            hbm: isize,
-            start: u32,
-            cLines: u32,
-            lpvBits: *mut u32,
-            lpbmi: *mut BITMAPINFO,
-            colorUse: u32,
-        ) -> i32;
-    }
-
-    #[allow(non_snake_case)]
-    #[repr(C)]
-    struct BITMAPINFOHEADER {
-        biSize: u32,
-        biWidth: i32,
-        biHeight: i32,
-        biPlanes: u16,
-        biBitCount: u16,
-        biCompression: u32,
-        biSizeImage: u32,
-        biXPelsPerMeter: i32,
-        biYPelsPerMeter: i32,
-        biClrUsed: u32,
-        biClrImportant: u32,
-    }
-
-    #[allow(non_snake_case)]
-    #[repr(C)]
-    struct BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER,
-        bmiColors: [u32; 1],
-    }
-
-    unsafe {
-        let hdc_screen = GetDC(0);
-        if hdc_screen == 0 {
-            return Err("Failed to get screen DC".into());
-        }
-
-        let hdc_mem = CreateCompatibleDC(hdc_screen);
-        let hbm = CreateCompatibleBitmap(hdc_screen, w, h);
-
-        if hdc_mem == 0 || hbm == 0 {
-            if hbm != 0 {
-                DeleteObject(hbm);
-            }
-            if hdc_mem != 0 {
-                DeleteDC(hdc_mem);
-            }
-            ReleaseDC(0, hdc_screen);
-            return Err("Failed to create GDI objects".into());
-        }
-
-        let old_obj = SelectObject(hdc_mem, hbm);
-        BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, x, y, 0x00CC0020);
-
-        let mut bmi: BITMAPINFO = std::mem::zeroed();
-        bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-        bmi.bmiHeader.biWidth = w;
-        bmi.bmiHeader.biHeight = -h;
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 32;
-        bmi.bmiHeader.biCompression = 0;
-
-        let mut pixels = vec![0u32; (w * h) as usize];
-        let res = GetDIBits(hdc_mem, hbm, 0, h as u32, pixels.as_mut_ptr(), &mut bmi, 0);
-
-        SelectObject(hdc_mem, old_obj);
-        DeleteObject(hbm);
-        DeleteDC(hdc_mem);
-        ReleaseDC(0, hdc_screen);
-
-        if res == 0 {
-            return Err("Failed to get DIBits".into());
-        }
-
-        let mut rgba_data = vec![0u8; (w * h * 4) as usize];
+    win_gdi::with_capture(|ctx| {
+        let pixels = ctx.capture(x, y, w, h)?;
+        let mut rgba_data = vec![0u8; (w as usize) * (h as usize) * 4];
 
         for (i, chunk) in rgba_data.chunks_exact_mut(4).enumerate() {
             let p = pixels[i];
@@ -2998,250 +3046,168 @@ pub fn snip_screen_png(x: i32, y: i32, w: i32, h: i32) -> Result<Vec<u8>, String
             chunk[3] = 255;
         }
 
-        let mut cursor = std::io::Cursor::new(Vec::new());
-
-        use image::ImageEncoder;
-        let encoder = image::codecs::png::PngEncoder::new_with_quality(
-            &mut cursor,
-            image::codecs::png::CompressionType::Fast,
-            image::codecs::png::FilterType::Adaptive,
-        );
-
-        encoder
-            .write_image(
-                &rgba_data,
-                w as u32,
-                h as u32,
-                image::ExtendedColorType::Rgba8,
-            )
-            .map_err(|e| format!("Failed to encode image: {}", e))?;
-
-        Ok(cursor.into_inner())
-    }
+        image::RgbaImage::from_raw(w as u32, h as u32, rgba_data)
+            .ok_or_else(|| "Failed to construct image buffer".to_string())
+    })
 }
 
 #[cfg(target_os = "linux")]
-pub fn snip_screen_png(x: i32, y: i32, w: i32, h: i32) -> Result<Vec<u8>, String> {
+fn snip_screen_rgba(x: i32, y: i32, w: i32, h: i32) -> Result<image::RgbaImage, String> {
     if w <= 0 || h <= 0 {
         return Err("Width and height must be positive".to_string());
     }
 
     if is_wayland_session() {
-        return Err("snipbase is not supported on Wayland".to_string());
-    }
+        let mut rgba_data = vec![0u8; (w as usize) * (h as usize) * 4];
+        for chunk in rgba_data.chunks_exact_mut(4) {
+            chunk[3] = 255;
+        }
 
-    fix_x11_sudo_env();
-
-    thread_local! {
-        static X11_SNIP_CTX: std::cell::RefCell<Option<Result<X11PixelContext, String>>> = std::cell::RefCell::new(None);
-    }
-
-    X11_SNIP_CTX.with(|ctx_cell| {
-        let mut ctx_opt = ctx_cell.borrow_mut();
-        if ctx_opt.is_none() {
-            unsafe {
-                use libc::{RTLD_LAZY, dlclose, dlopen, dlsym};
-                let lib = dlopen(b"libX11.so.6\0".as_ptr() as *const i8, RTLD_LAZY);
-                if lib.is_null() {
-                    let err = "Failed to load libX11.so.6".to_string();
-                    *ctx_opt = Some(Err(err.clone()));
-                    return Err(err);
+        if let Some((pw, ph, rgb)) = capture_wayland_grim_ppm(x, y, w, h)? {
+            let copy_w = pw.min(w as usize);
+            let copy_h = ph.min(h as usize);
+            for row in 0..copy_h {
+                for col in 0..copy_w {
+                    let src_idx = (row * pw + col) * 3;
+                    let dst_idx = (row * (w as usize) + col) * 4;
+                    rgba_data[dst_idx] = rgb[src_idx];
+                    rgba_data[dst_idx + 1] = rgb[src_idx + 1];
+                    rgba_data[dst_idx + 2] = rgb[src_idx + 2];
                 }
-                let xopen = dlsym(lib, b"XOpenDisplay\0".as_ptr() as *const i8);
-                let xgetimage = dlsym(lib, b"XGetImage\0".as_ptr() as *const i8);
-                let xroot = dlsym(lib, b"XDefaultRootWindow\0".as_ptr() as *const i8);
-                let xgetattr = dlsym(lib, b"XGetWindowAttributes\0".as_ptr() as *const i8);
-
-                if xopen.is_null() || xgetimage.is_null() || xroot.is_null() || xgetattr.is_null() {
-                    dlclose(lib);
-                    let err = "Failed to load X11 symbols".to_string();
-                    *ctx_opt = Some(Err(err.clone()));
-                    return Err(err);
-                }
-
-                let xopendisplay: extern "C" fn(*const i8) -> *mut libc::c_void =
-                    std::mem::transmute(xopen);
-                let xdefaultrootwindow: extern "C" fn(*mut libc::c_void) -> libc::c_ulong =
-                    std::mem::transmute(xroot);
-                let display = xopendisplay(std::ptr::null());
-                if display.is_null() {
-                    dlclose(lib);
-                    let err = "Failed to open X display".to_string();
-                    *ctx_opt = Some(Err(err.clone()));
-                    return Err(err);
-                }
-
-                let root = xdefaultrootwindow(display);
-                let xgetimage_fn: extern "C" fn(
-                    *mut libc::c_void,
-                    libc::c_ulong,
-                    i32,
-                    i32,
-                    u32,
-                    u32,
-                    libc::c_ulong,
-                    i32,
-                ) -> *mut XImage = std::mem::transmute(xgetimage);
-
-                let xgetwindowattributes_fn: extern "C" fn(
-                    *mut libc::c_void,
-                    libc::c_ulong,
-                    *mut XWindowAttributes,
-                ) -> i32 = std::mem::transmute(xgetattr);
-
-                *ctx_opt = Some(Ok(X11PixelContext {
-                    lib,
-                    display,
-                    root,
-                    xgetimage: xgetimage_fn,
-                    xgetwindowattributes: xgetwindowattributes_fn,
-                }));
             }
         }
 
-        match ctx_opt.as_ref().unwrap() {
-            Ok(x11) => unsafe {
-                let mut attr: XWindowAttributes = std::mem::zeroed();
-                if (x11.xgetwindowattributes)(x11.display, x11.root, &mut attr) == 0 {
-                    return Err("Failed to get root window attributes".into());
-                }
+        return image::RgbaImage::from_raw(w as u32, h as u32, rgba_data)
+            .ok_or_else(|| "Failed to construct image buffer".to_string());
+    }
 
-                let screen_w = attr.width;
-                let screen_h = attr.height;
-
-                let src_x = x.max(0);
-                let src_y = y.max(0);
-                let src_w = (x + w).min(screen_w) - src_x;
-                let src_h = (y + h).min(screen_h) - src_y;
-
-                let mut rgba_data = vec![0u8; (w * h * 4) as usize];
-                for chunk in rgba_data.chunks_exact_mut(4) {
-                    chunk[3] = 255;
-                }
-
-                if src_w > 0 && src_h > 0 {
-                    let image = (x11.xgetimage)(
-                        x11.display,
-                        x11.root,
-                        src_x,
-                        src_y,
-                        src_w as u32,
-                        src_h as u32,
-                        !0,
-                        2,
-                    );
-                    if image.is_null() {
-                        return Err("Failed to get image from X11".into());
-                    }
-
-                    let rm = (*image).red_mask;
-                    let gm = (*image).green_mask;
-                    let bm = (*image).blue_mask;
-
-                    let r_shift = rm.trailing_zeros();
-                    let r_max = rm >> r_shift;
-                    let g_shift = gm.trailing_zeros();
-                    let g_max = gm >> g_shift;
-                    let b_shift = bm.trailing_zeros();
-                    let b_max = bm >> b_shift;
-
-                    let data_ptr = (*image).data as *const u8;
-                    let bpl = (*image).bytes_per_line;
-                    let bpp = (*image).bits_per_pixel;
-                    let get_pixel_fn = (*image).f.get_pixel;
-
-                    let dst_start_x = src_x - x;
-                    let dst_start_y = src_y - y;
-
-                    if bpp == 32 {
-                        for row in 0..src_h {
-                            let dst_row = dst_start_y + row;
-                            let row_offset = row * bpl;
-
-                            for col in 0..src_w {
-                                let dst_col = dst_start_x + col;
-                                let offset = (row_offset + col * 4) as isize;
-                                let pixel =
-                                    std::ptr::read_unaligned(data_ptr.offset(offset) as *const u32)
-                                        as libc::c_ulong;
-
-                                let out_idx = ((dst_row * w + dst_col) * 4) as usize;
-                                rgba_data[out_idx] = if r_max > 0 {
-                                    (((pixel & rm) >> r_shift) * 255 / r_max) as u8
-                                } else {
-                                    0
-                                };
-                                rgba_data[out_idx + 1] = if g_max > 0 {
-                                    (((pixel & gm) >> g_shift) * 255 / g_max) as u8
-                                } else {
-                                    0
-                                };
-                                rgba_data[out_idx + 2] = if b_max > 0 {
-                                    (((pixel & bm) >> b_shift) * 255 / b_max) as u8
-                                } else {
-                                    0
-                                };
-                            }
-                        }
-                    } else {
-                        for row in 0..src_h {
-                            let dst_row = dst_start_y + row;
-
-                            for col in 0..src_w {
-                                let dst_col = dst_start_x + col;
-                                let pixel = (get_pixel_fn)(image, col, row);
-
-                                let out_idx = ((dst_row * w + dst_col) * 4) as usize;
-                                rgba_data[out_idx] = if r_max > 0 {
-                                    (((pixel & rm) >> r_shift) * 255 / r_max) as u8
-                                } else {
-                                    0
-                                };
-                                rgba_data[out_idx + 1] = if g_max > 0 {
-                                    (((pixel & gm) >> g_shift) * 255 / g_max) as u8
-                                } else {
-                                    0
-                                };
-                                rgba_data[out_idx + 2] = if b_max > 0 {
-                                    (((pixel & bm) >> b_shift) * 255 / b_max) as u8
-                                } else {
-                                    0
-                                };
-                            }
-                        }
-                    }
-
-                    ((*image).f.destroy_image)(image);
-                }
-
-                let mut cursor = std::io::Cursor::new(Vec::new());
-
-                use image::ImageEncoder;
-                let encoder = image::codecs::png::PngEncoder::new_with_quality(
-                    &mut cursor,
-                    image::codecs::png::CompressionType::Fast,
-                    image::codecs::png::FilterType::NoFilter,
-                );
-
-                encoder
-                    .write_image(
-                        &rgba_data,
-                        w as u32,
-                        h as u32,
-                        image::ExtendedColorType::Rgba8,
-                    )
-                    .map_err(|e| format!("Failed to encode image: {}", e))?;
-
-                Ok(cursor.into_inner())
-            },
-            Err(e) => Err(e.clone()),
+    with_x11_ctx(|x11| unsafe {
+        let mut attr: XWindowAttributes = std::mem::zeroed();
+        if (x11.xgetwindowattributes)(x11.display, x11.root, &mut attr) == 0 {
+            return Err("Failed to get root window attributes".into());
         }
+
+        let screen_w = attr.width;
+        let screen_h = attr.height;
+
+        let src_x = x.max(0);
+        let src_y = y.max(0);
+        let src_w = (x + w).min(screen_w) - src_x;
+        let src_h = (y + h).min(screen_h) - src_y;
+
+        let mut rgba_data = vec![0u8; (w as usize) * (h as usize) * 4];
+        for chunk in rgba_data.chunks_exact_mut(4) {
+            chunk[3] = 255;
+        }
+
+        if src_w > 0 && src_h > 0 {
+            let image = (x11.xgetimage)(
+                x11.display,
+                x11.root,
+                src_x,
+                src_y,
+                src_w as u32,
+                src_h as u32,
+                !0,
+                2,
+            );
+            if image.is_null() {
+                return Err("Failed to get image from X11".into());
+            }
+
+            let rm = (*image).red_mask;
+            let gm = (*image).green_mask;
+            let bm = (*image).blue_mask;
+
+            let r_shift = rm.trailing_zeros();
+            let r_max = rm >> r_shift;
+            let g_shift = gm.trailing_zeros();
+            let g_max = gm >> g_shift;
+            let b_shift = bm.trailing_zeros();
+            let b_max = bm >> b_shift;
+
+            let data_ptr = (*image).data as *const u8;
+            let bpl = (*image).bytes_per_line;
+            let bpp = (*image).bits_per_pixel;
+            let fast32 = bpp == 32 && (*image).byte_order == 0;
+            let get_pixel_fn = (*image).f.get_pixel;
+
+            let dst_start_x = src_x - x;
+            let dst_start_y = src_y - y;
+
+            if fast32 {
+                for row in 0..src_h {
+                    let dst_row = dst_start_y + row;
+                    let row_offset = row * bpl;
+
+                    for col in 0..src_w {
+                        let dst_col = dst_start_x + col;
+                        let offset = (row_offset + col * 4) as isize;
+                        let pixel = std::ptr::read_unaligned(data_ptr.offset(offset) as *const u32)
+                            as libc::c_ulong;
+
+                        let out_idx = ((dst_row * w + dst_col) * 4) as usize;
+                        rgba_data[out_idx] = if r_max > 0 {
+                            (((pixel & rm) >> r_shift) * 255 / r_max) as u8
+                        } else {
+                            0
+                        };
+                        rgba_data[out_idx + 1] = if g_max > 0 {
+                            (((pixel & gm) >> g_shift) * 255 / g_max) as u8
+                        } else {
+                            0
+                        };
+                        rgba_data[out_idx + 2] = if b_max > 0 {
+                            (((pixel & bm) >> b_shift) * 255 / b_max) as u8
+                        } else {
+                            0
+                        };
+                    }
+                }
+            } else {
+                for row in 0..src_h {
+                    let dst_row = dst_start_y + row;
+
+                    for col in 0..src_w {
+                        let dst_col = dst_start_x + col;
+                        let pixel = (get_pixel_fn)(image, col, row);
+
+                        let out_idx = ((dst_row * w + dst_col) * 4) as usize;
+                        rgba_data[out_idx] = if r_max > 0 {
+                            (((pixel & rm) >> r_shift) * 255 / r_max) as u8
+                        } else {
+                            0
+                        };
+                        rgba_data[out_idx + 1] = if g_max > 0 {
+                            (((pixel & gm) >> g_shift) * 255 / g_max) as u8
+                        } else {
+                            0
+                        };
+                        rgba_data[out_idx + 2] = if b_max > 0 {
+                            (((pixel & bm) >> b_shift) * 255 / b_max) as u8
+                        } else {
+                            0
+                        };
+                    }
+                }
+            }
+
+            ((*image).f.destroy_image)(image);
+        }
+
+        image::RgbaImage::from_raw(w as u32, h as u32, rgba_data)
+            .ok_or_else(|| "Failed to construct image buffer".to_string())
     })
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-pub fn snip_screen_png(_x: i32, _y: i32, _w: i32, _h: i32) -> Result<Vec<u8>, String> {
+fn snip_screen_rgba(_x: i32, _y: i32, _w: i32, _h: i32) -> Result<image::RgbaImage, String> {
     Err("snipbase is not supported on this OS".to_string())
+}
+
+pub fn snip_screen_png(x: i32, y: i32, w: i32, h: i32) -> Result<Vec<u8>, String> {
+    let rgba = snip_screen_rgba(x, y, w, h)?;
+    encode_rgba_png(rgba.as_raw(), rgba.width(), rgba.height())
 }
 
 #[cfg(windows)]
@@ -3313,6 +3279,7 @@ fn set_mouse_pos(x: i32, y: i32, relative: bool) -> Result<(), String> {
             }
             Err("Failed to set relative mouse pos. Run with sudo or install ydotool.".to_string())
         } else {
+            fix_x11_sudo_env();
             if let Ok(output) = std::process::Command::new("xdotool")
                 .args(["mousemove_relative", "--", &x.to_string(), &y.to_string()])
                 .output()
@@ -3386,6 +3353,7 @@ fn set_mouse_pos(x: i32, y: i32, relative: bool) -> Result<(), String> {
             }
         }
 
+        fix_x11_sudo_env();
         std::process::Command::new("xdotool")
             .arg("mousemove")
             .arg(x.to_string())
@@ -3516,88 +3484,49 @@ fn system_beep(_freq: u32, duration: u32) {
 }
 
 pub struct Environment {
-    pub scopes: Vec<std::sync::Arc<std::sync::Mutex<HashMap<String, Value>>>>,
-    pub constants: Vec<std::sync::Arc<std::sync::Mutex<HashSet<String>>>>,
+    pub scopes: Vec<Arc<Mutex<HashMap<String, (Value, bool)>>>>,
 }
 
 impl Environment {
     pub fn new() -> Self {
         let mut env = Self {
-            scopes: vec![std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()))],
-            constants: vec![std::sync::Arc::new(std::sync::Mutex::new(HashSet::new()))],
+            scopes: vec![Arc::new(Mutex::new(HashMap::new()))],
         };
-        env.define(
-            "Key".to_string(),
-            Value::BuiltinEnum("Key".to_string()),
-            true,
-        )
-        .unwrap();
-        env.define(
-            "Color".to_string(),
-            Value::BuiltinEnum("Color".to_string()),
-            true,
-        )
-        .unwrap();
-        env.define(
-            "Background".to_string(),
-            Value::BuiltinEnum("Background".to_string()),
-            true,
-        )
-        .unwrap();
-        env.define(
-            "Modifier".to_string(),
-            Value::BuiltinEnum("Modifier".to_string()),
-            true,
-        )
-        .unwrap();
-        env.define(
-            "Image".to_string(),
-            Value::BuiltinEnum("Image".to_string()),
-            true,
-        )
-        .unwrap();
+        for name in ["Key", "Color", "Background", "Modifier", "Image"] {
+            env.define(name.to_string(), Value::BuiltinEnum(name.to_string()), true)
+                .unwrap();
+        }
         env
     }
 
     pub fn push(&mut self) {
-        self.scopes
-            .push(std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())));
-        self.constants
-            .push(std::sync::Arc::new(std::sync::Mutex::new(HashSet::new())));
+        self.scopes.push(Arc::new(Mutex::new(HashMap::new())));
     }
 
     pub fn pop(&mut self) {
         self.scopes.pop();
-        self.constants.pop();
     }
 
     pub fn define(&mut self, name: String, val: Value, is_const: bool) -> Result<(), String> {
         let mut last_scope = self.scopes.last().unwrap().lock().unwrap();
-        let mut last_consts = self.constants.last().unwrap().lock().unwrap();
-
         if last_scope.contains_key(&name) {
             return Err(format!(
                 "Variable '{}' is already defined in this scope",
                 name
             ));
         }
-
-        last_scope.insert(name.clone(), val);
-        if is_const {
-            last_consts.insert(name);
-        }
+        last_scope.insert(name, (val, is_const));
         Ok(())
     }
 
     pub fn assign(&mut self, name: &str, val: Value) -> Result<(), String> {
-        for (scope_arc, consts_arc) in self.scopes.iter().zip(self.constants.iter()).rev() {
+        for scope_arc in self.scopes.iter().rev() {
             let mut scope = scope_arc.lock().unwrap();
-            if scope.contains_key(name) {
-                let consts = consts_arc.lock().unwrap();
-                if consts.contains(name) {
+            if let Some((slot, is_const)) = scope.get_mut(name) {
+                if *is_const {
                     return Err(format!("Cannot modify constant '{}'", name));
                 }
-                scope.insert(name.to_string(), val);
+                *slot = val;
                 return Ok(());
             }
         }
@@ -3607,7 +3536,7 @@ impl Environment {
     pub fn get(&self, name: &str) -> Option<Value> {
         for scope_arc in self.scopes.iter().rev() {
             let scope = scope_arc.lock().unwrap();
-            if let Some(val) = scope.get(name) {
+            if let Some((val, _)) = scope.get(name) {
                 return Some(val.clone());
             }
         }
@@ -3615,10 +3544,261 @@ impl Environment {
     }
 }
 
+static RNG_SEED_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn splitmix64(mut z: u64) -> u64 {
+    z = z.wrapping_add(0x9e3779b97f4a7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+    z ^ (z >> 31)
+}
+
+fn fresh_rng_seed() -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let seq = RNG_SEED_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let raw = now.as_secs() ^ (now.subsec_nanos() as u64).wrapping_shl(32) ^ seq;
+    splitmix64(raw)
+}
+
+fn stmts_declare_vars(stmts: &[Stmt]) -> bool {
+    stmts
+        .iter()
+        .any(|s| matches!(s, Stmt::Let(..) | Stmt::Const(..) | Stmt::Fn(..)))
+}
+
+fn is_valid_output_tag(tag: &str) -> bool {
+    if let Some(rest) = tag.strip_prefix("Color:") {
+        crate::theme::themecore::parse_color(rest).is_ok()
+    } else if let Some(rest) = tag.strip_prefix("Background:") {
+        crate::theme::themecore::parse_color(rest).is_ok()
+    } else if let Some(rest) = tag.strip_prefix("Modifier:") {
+        matches!(
+            rest,
+            "None" | "Bold" | "Dim" | "Italic" | "Underline" | "Reverse" | "Strikethrough"
+        )
+    } else {
+        false
+    }
+}
+
+fn advance_through_tags(line: &str, mut byte_pos: usize) -> usize {
+    while byte_pos < line.len() && line.as_bytes()[byte_pos] == b'{' {
+        if let Some(close_rel) = line[byte_pos + 1..].find('}') {
+            let tag = &line[byte_pos + 1..byte_pos + 1 + close_rel];
+            if is_valid_output_tag(tag) {
+                byte_pos += close_rel + 2;
+                continue;
+            }
+        }
+        break;
+    }
+    byte_pos
+}
+
+fn locate_caret_byte_pos(line: &mut String, target_col: usize) -> usize {
+    let mut visual_idx = 0usize;
+    let mut byte_pos = 0usize;
+
+    while byte_pos < line.len() {
+        byte_pos = advance_through_tags(line, byte_pos);
+        if byte_pos >= line.len() || visual_idx == target_col {
+            break;
+        }
+        let ch = line[byte_pos..].chars().next().unwrap();
+        byte_pos += ch.len_utf8();
+        visual_idx += 1;
+    }
+
+    if visual_idx < target_col {
+        let pad = target_col - visual_idx;
+        line.reserve(pad);
+        for _ in 0..pad {
+            line.push(' ');
+        }
+        return line.len();
+    }
+
+    byte_pos
+}
+
+fn parse_coord(val: &Value, func_name: &str, arg_label: &str, line: usize) -> Result<i32, String> {
+    if let Value::Number(n) = val {
+        if !n.is_finite() {
+            return Err(format!(
+                "Line {}: '{}' {} must be finite",
+                line, func_name, arg_label
+            ));
+        }
+        Ok(n.floor().clamp(i32::MIN as f64, i32::MAX as f64) as i32)
+    } else {
+        Err(format!(
+            "Line {}: '{}' {} must be a number",
+            line, func_name, arg_label
+        ))
+    }
+}
+
+fn extract_color_rgb(
+    val: &Value,
+    func_name: &str,
+    arg_pos: Option<usize>,
+    allow_bg: bool,
+    line: usize,
+) -> Result<(u8, u8, u8), String> {
+    if let Value::EnumVariant(enum_name, variant, _) = val {
+        let valid_enum = enum_name == "Color" || (allow_bg && enum_name == "Background");
+        if valid_enum {
+            if let Ok(c) = crate::theme::themecore::parse_color(variant) {
+                if let Some(rgb) = c.to_rgb() {
+                    return Ok(rgb);
+                }
+                return Err(format!(
+                    "Line {}: '{}' color '{}' has no RGB components",
+                    line, func_name, variant
+                ));
+            }
+            return Err(format!(
+                "Line {}: Invalid color variant '{}'",
+                line, variant
+            ));
+        }
+    }
+    if let Some(pos) = arg_pos {
+        Err(format!(
+            "Line {}: '{}' expects a Color enum for argument {}",
+            line, func_name, pos
+        ))
+    } else {
+        Err(format!(
+            "Line {}: '{}' expects a Color enum",
+            line, func_name
+        ))
+    }
+}
+
+fn search_image_pixels(
+    haystack: &image::RgbaImage,
+    rx: i32,
+    ry: i32,
+    rw: i32,
+    rh: i32,
+    tr: u8,
+    tg: u8,
+    tb: u8,
+    tol: u8,
+) -> Option<(i32, i32)> {
+    let img_w = haystack.width() as i32;
+    let img_h = haystack.height() as i32;
+    let sx = rx.max(0);
+    let sy = ry.max(0);
+    let ex = ((rx as i64) + (rw as i64)).min(img_w as i64) as i32;
+    let ey = ((ry as i64) + (rh as i64)).min(img_h as i64) as i32;
+
+    if ex <= sx || ey <= sy {
+        return None;
+    }
+
+    let raw = haystack.as_raw();
+    let stride = haystack.width() as usize;
+    for row in sy..ey {
+        let row_off = (row as usize) * stride;
+        for col in sx..ex {
+            let idx = (row_off + col as usize) * 4;
+            if raw[idx + 3] == 0 {
+                continue;
+            }
+            if raw[idx].abs_diff(tr) <= tol
+                && raw[idx + 1].abs_diff(tg) <= tol
+                && raw[idx + 2].abs_diff(tb) <= tol
+            {
+                return Some((col, row));
+            }
+        }
+    }
+    None
+}
+
+fn search_image_in_image(
+    haystack: &image::RgbaImage,
+    rx: i32,
+    ry: i32,
+    rw: i32,
+    rh: i32,
+    needle: &CachedImage,
+    tol: u8,
+) -> Option<(i32, i32)> {
+    let n_w = needle.rgba.width() as i32;
+    let n_h = needle.rgba.height() as i32;
+    let ordered_t_pixels = needle.ordered_template_pixels();
+    if ordered_t_pixels.is_empty() || n_w <= 0 || n_h <= 0 {
+        return None;
+    }
+
+    let img_w = haystack.width() as i32;
+    let img_h = haystack.height() as i32;
+    let sx = rx.max(0);
+    let sy = ry.max(0);
+    let ex = ((rx as i64) + (rw as i64)).min(img_w as i64) as i32;
+    let ey = ((ry as i64) + (rh as i64)).min(img_h as i64) as i32;
+    let sw = ex - sx;
+    let sh = ey - sy;
+
+    if sw < n_w || sh < n_h {
+        return None;
+    }
+
+    let raw = haystack.as_raw();
+    let stride = haystack.width() as usize;
+    let mut ordered_offsets = Vec::with_capacity(ordered_t_pixels.len());
+    for tp in ordered_t_pixels {
+        ordered_offsets.push((
+            ((tp.1 as usize) * stride + (tp.0 as usize)) * 4,
+            tp.2,
+            tp.3,
+            tp.4,
+        ));
+    }
+
+    let tp0 = ordered_offsets[0];
+    for row in sy..=(ey - n_h) {
+        let row_off = (row as usize) * stride;
+        for col in sx..=(ex - n_w) {
+            let base = (row_off + (col as usize)) * 4;
+            let idx0 = base + tp0.0;
+            if raw[idx0 + 3] == 0
+                || raw[idx0].abs_diff(tp0.1) > tol
+                || raw[idx0 + 1].abs_diff(tp0.2) > tol
+                || raw[idx0 + 2].abs_diff(tp0.3) > tol
+            {
+                continue;
+            }
+
+            let mut matches = true;
+            for tp in ordered_offsets.iter().skip(1) {
+                let idx = base + tp.0;
+                if raw[idx + 3] == 0
+                    || raw[idx].abs_diff(tp.1) > tol
+                    || raw[idx + 1].abs_diff(tp.2) > tol
+                    || raw[idx + 2].abs_diff(tp.3) > tol
+                {
+                    matches = false;
+                    break;
+                }
+            }
+            if matches {
+                return Some((col, row));
+            }
+        }
+    }
+    None
+}
+
 pub struct Interpreter {
-    pub output: Arc<std::sync::Mutex<Vec<String>>>,
-    pub errors: Arc<std::sync::Mutex<Vec<String>>>,
-    pub caret: Arc<std::sync::Mutex<(usize, usize)>>,
+    pub output: Arc<Mutex<Vec<String>>>,
+    pub errors: Arc<Mutex<Vec<String>>>,
+    pub caret: Arc<Mutex<(usize, usize)>>,
     tx: SyncSender<crate::EngineMessage>,
     input_rx: Receiver<String>,
     pub should_exit: bool,
@@ -3630,6 +3810,8 @@ pub struct Interpreter {
     macro_rel_path: String,
     pub try_depth: usize,
     last_output_time: std::time::Instant,
+    start_time: std::time::Instant,
+    img_cache: ImgCache,
 }
 
 #[derive(PartialEq)]
@@ -3638,6 +3820,20 @@ pub enum Signal {
     Break,
     Continue,
     Return(Value),
+}
+
+fn compare_values(a: &Value, b: &Value, line: usize) -> Result<std::cmp::Ordering, String> {
+    match (a, b) {
+        (Value::Number(na), Value::Number(nb)) => na
+            .partial_cmp(nb)
+            .ok_or_else(|| format!("Line {}: Cannot sort list containing NaN", line)),
+        (Value::String(sa), Value::String(sb)) => Ok(sa.cmp(sb)),
+        (Value::Bool(ba), Value::Bool(bb)) => Ok(ba.cmp(bb)),
+        _ => Err(format!(
+            "Line {}: Cannot sort list with mixed or unsupported element types",
+            line
+        )),
+    }
 }
 
 impl Interpreter {
@@ -3649,15 +3845,16 @@ impl Interpreter {
         display_size: Arc<AtomicU32>,
         macro_rel_path: String,
     ) -> Self {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap();
-        let rng_state = now.as_secs() ^ (now.subsec_nanos() as u64).wrapping_shl(32);
+        #[cfg(target_os = "linux")]
+        if !is_wayland_session() {
+            fix_x11_sudo_env();
+        }
 
+        let now = std::time::Instant::now();
         Self {
-            output: Arc::new(std::sync::Mutex::new(Vec::new())),
-            errors: Arc::new(std::sync::Mutex::new(Vec::new())),
-            caret: Arc::new(std::sync::Mutex::new((0, 0))),
+            output: Arc::new(Mutex::new(Vec::new())),
+            errors: Arc::new(Mutex::new(Vec::new())),
+            caret: Arc::new(Mutex::new((0, 0))),
             tx,
             input_rx,
             should_exit: false,
@@ -3665,28 +3862,94 @@ impl Interpreter {
             cancel_token,
             focus_token,
             display_size,
-            rng_state,
+            rng_state: fresh_rng_seed(),
             macro_rel_path,
             try_depth: 0,
-            last_output_time: std::time::Instant::now(),
+            last_output_time: now,
+            start_time: now,
+            img_cache: Arc::new(Mutex::new(Vec::with_capacity(16))),
         }
+    }
+
+    fn next_rand_u64(&mut self) -> u64 {
+        self.rng_state = self
+            .rng_state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        splitmix64(self.rng_state)
+    }
+
+    fn cache_insert_image(&self, b64: &str, rgba: image::RgbaImage) -> Arc<CachedImage> {
+        let arc = Arc::new(CachedImage::from_rgba(rgba));
+        let mut cache = self.img_cache.lock().unwrap();
+        if let Some(pos) = cache
+            .iter()
+            .position(|(k, _)| k.len() == b64.len() && k == b64)
+        {
+            let entry = cache.remove(pos);
+            cache.push(entry);
+            return cache.last().unwrap().1.clone();
+        }
+        if cache.len() >= 16 {
+            cache.remove(0);
+        }
+        cache.push((b64.to_string(), arc.clone()));
+        arc
+    }
+
+    fn get_or_decode_image(&self, b64: &str, line: usize) -> Result<Arc<CachedImage>, String> {
+        {
+            let mut cache = self.img_cache.lock().unwrap();
+            if let Some(pos) = cache
+                .iter()
+                .position(|(k, _)| k.len() == b64.len() && k == b64)
+            {
+                let entry = cache.remove(pos);
+                let arc = entry.1.clone();
+                cache.push(entry);
+                return Ok(arc);
+            }
+        }
+        let decoded = decode_base64(b64).map_err(|e| format!("Line {}: {}", line, e))?;
+        let img = image::load_from_memory(&decoded)
+            .map_err(|e| format!("Line {}: Failed to load image: {}", line, e))?;
+        Ok(self.cache_insert_image(b64, img.to_rgba8()))
+    }
+
+    fn get_image_rgba(&self, data: &ImageData, line: usize) -> Result<Arc<CachedImage>, String> {
+        if let Some(cached) = data.rgba.get() {
+            return Ok(cached.clone());
+        }
+        let b64 = data
+            .b64
+            .get()
+            .ok_or_else(|| format!("Line {}: Empty image", line))?;
+        let cached = self.get_or_decode_image(b64, line)?;
+        let _ = data.rgba.set(cached.clone());
+        Ok(cached)
     }
 
     fn write_to_output(&mut self, text: &str) {
         let mut out = self.output.lock().unwrap();
         let mut caret = self.caret.lock().unwrap();
 
+        while out.len() <= caret.1 {
+            out.push(String::new());
+        }
+        let mut byte_pos = locate_caret_byte_pos(&mut out[caret.1], caret.0);
+
         let mut chars = text.chars().peekable();
         while let Some(c) = chars.next() {
             if c == '\n' {
                 caret.0 = 0;
                 caret.1 += 1;
+                while out.len() <= caret.1 {
+                    out.push(String::new());
+                }
+                byte_pos = locate_caret_byte_pos(&mut out[caret.1], 0);
                 continue;
             }
 
-            while out.len() <= caret.1 {
-                out.push(String::new());
-            }
             let line = &mut out[caret.1];
 
             if c == '{' {
@@ -3701,121 +3964,28 @@ impl Interpreter {
                     tag.push(nc);
                 }
 
-                if valid {
-                    let is_tag = if let Some(rest) = tag.strip_prefix("Color:") {
-                        crate::theme::themecore::parse_color(rest).is_ok()
-                    } else if let Some(rest) = tag.strip_prefix("Background:") {
-                        crate::theme::themecore::parse_color(rest).is_ok()
-                    } else if let Some(rest) = tag.strip_prefix("Modifier:") {
-                        matches!(
-                            rest,
-                            "None"
-                                | "Bold"
-                                | "Dim"
-                                | "Italic"
-                                | "Underline"
-                                | "Reverse"
-                                | "Strikethrough"
-                        )
-                    } else {
-                        false
-                    };
-
-                    if is_tag {
-                        let mut visual_idx = 0;
-                        let mut insert_byte_idx = line.len();
-
-                        let mut line_chars = line.char_indices().peekable();
-                        while let Some((i, lch)) = line_chars.next() {
-                            if lch == '{' {
-                                let mut l_lookahead = line_chars.clone();
-                                let mut l_tag = String::new();
-                                let mut l_valid = false;
-                                while let Some((_, lnc)) = l_lookahead.next() {
-                                    if lnc == '}' {
-                                        l_valid = true;
-                                        break;
-                                    }
-                                    l_tag.push(lnc);
-                                }
-                                if l_valid
-                                    && (l_tag.starts_with("Color:")
-                                        || l_tag.starts_with("Background:")
-                                        || l_tag.starts_with("Modifier:"))
-                                {
-                                    line_chars = l_lookahead;
-                                    continue;
-                                }
-                            }
-                            if visual_idx == caret.0 {
-                                insert_byte_idx = i;
-                                break;
-                            }
-                            visual_idx += 1;
-                        }
-
-                        if visual_idx < caret.0 {
-                            let pad = caret.0 - visual_idx;
-                            line.push_str(&" ".repeat(pad));
-                            insert_byte_idx = line.len();
-                        }
-
-                        let full_tag = format!("{{{}}}", tag);
-                        line.insert_str(insert_byte_idx, &full_tag);
-
-                        for _ in 0..=tag.len() {
-                            chars.next();
-                        }
-                        continue;
+                if valid && is_valid_output_tag(&tag) {
+                    let full_tag = format!("{{{}}}", tag);
+                    line.insert_str(byte_pos, &full_tag);
+                    byte_pos += full_tag.len();
+                    for _ in 0..=tag.len() {
+                        chars.next();
                     }
+                    continue;
                 }
             }
 
-            let mut visual_idx = 0;
-            let mut target_byte_start = None;
-            let mut target_byte_end = None;
-
-            let mut line_chars = line.char_indices().peekable();
-            while let Some((i, ch)) = line_chars.next() {
-                if ch == '{' {
-                    let mut lookahead = line_chars.clone();
-                    let mut tag = String::new();
-                    let mut valid = false;
-                    while let Some((_, nc)) = lookahead.next() {
-                        if nc == '}' {
-                            valid = true;
-                            break;
-                        }
-                        tag.push(nc);
-                    }
-
-                    if valid
-                        && (tag.starts_with("Color:")
-                            || tag.starts_with("Background:")
-                            || tag.starts_with("Modifier:"))
-                    {
-                        line_chars = lookahead;
-                        continue;
-                    }
-                }
-
-                if visual_idx == caret.0 {
-                    target_byte_start = Some(i);
-                    target_byte_end = Some(i + ch.len_utf8());
-                    break;
-                }
-                visual_idx += 1;
-            }
-
-            if let (Some(start), Some(end)) = (target_byte_start, target_byte_end) {
+            byte_pos = advance_through_tags(line, byte_pos);
+            if byte_pos < line.len() {
+                let existing = line[byte_pos..].chars().next().unwrap();
                 let mut buf = [0; 4];
-                line.replace_range(start..end, c.encode_utf8(&mut buf));
+                let rep = c.encode_utf8(&mut buf);
+                let end = byte_pos + existing.len_utf8();
+                line.replace_range(byte_pos..end, rep);
+                byte_pos += rep.len();
             } else {
-                let pad = caret.0.saturating_sub(visual_idx);
-                for _ in 0..pad {
-                    line.push(' ');
-                }
                 line.push(c);
+                byte_pos = line.len();
             }
             caret.0 += 1;
         }
@@ -3827,21 +3997,21 @@ impl Interpreter {
         func_name: &str,
         line: usize,
     ) -> Result<(f64, f64, f64), String> {
-        match eval_args.len() {
+        let (start, stop, step) = match eval_args.len() {
             1 => {
                 if let Value::Number(stop) = eval_args[0].1 {
-                    Ok((0.0, stop, 1.0))
+                    (0.0, stop, 1.0)
                 } else {
-                    Err(format!("Line {}: '{}' expects numbers", line, func_name))
+                    return Err(format!("Line {}: '{}' expects numbers", line, func_name));
                 }
             }
             2 => {
                 if let (Value::Number(start), Value::Number(stop)) =
                     (&eval_args[0].1, &eval_args[1].1)
                 {
-                    Ok((*start, *stop, 1.0))
+                    (*start, *stop, 1.0)
                 } else {
-                    Err(format!("Line {}: '{}' expects numbers", line, func_name))
+                    return Err(format!("Line {}: '{}' expects numbers", line, func_name));
                 }
             }
             3 => {
@@ -3849,26 +4019,39 @@ impl Interpreter {
                     (&eval_args[0].1, &eval_args[1].1, &eval_args[2].1)
                 {
                     if *step == 0.0 {
-                        Err(format!(
+                        return Err(format!(
                             "Line {}: '{}' step cannot be zero",
                             line, func_name
-                        ))
-                    } else {
-                        Ok((*start, *stop, *step))
+                        ));
                     }
+                    (*start, *stop, *step)
                 } else {
-                    Err(format!("Line {}: '{}' expects numbers", line, func_name))
+                    return Err(format!("Line {}: '{}' expects numbers", line, func_name));
                 }
             }
-            _ => Err(format!(
-                "Line {}: '{}' expects 1 to 3 arguments",
+            _ => {
+                return Err(format!(
+                    "Line {}: '{}' expects 1 to 3 arguments",
+                    line, func_name
+                ));
+            }
+        };
+
+        if !start.is_finite() || !stop.is_finite() || !step.is_finite() {
+            return Err(format!(
+                "Line {}: '{}' arguments must be finite numbers",
                 line, func_name
-            )),
+            ));
         }
+
+        Ok((start, stop, step))
     }
 
     fn exec_match_block(&mut self, stmts: &[Stmt]) -> Result<Value, String> {
-        self.env.push();
+        let pushed = stmts_declare_vars(stmts);
+        if pushed {
+            self.env.push();
+        }
         let mut last_val = Value::Nil;
 
         for stmt in stmts {
@@ -3884,26 +4067,36 @@ impl Interpreter {
             last_val = Value::Nil;
             match self.execute_stmt(stmt) {
                 Ok(Signal::Break) => {
-                    self.env.pop();
+                    if pushed {
+                        self.env.pop();
+                    }
                     return Err("Cannot use 'break' inside a match expression block".into());
                 }
                 Ok(Signal::Continue) => {
-                    self.env.pop();
+                    if pushed {
+                        self.env.pop();
+                    }
                     return Err("Cannot use 'continue' inside a match expression block".into());
                 }
                 Ok(Signal::Return(_)) => {
-                    self.env.pop();
+                    if pushed {
+                        self.env.pop();
+                    }
                     return Err("Cannot use 'return' inside a match expression block".into());
                 }
                 Ok(Signal::Empty) => continue,
                 Err(err) => {
-                    self.env.pop();
+                    if pushed {
+                        self.env.pop();
+                    }
                     return Err(err);
                 }
             }
         }
 
-        self.env.pop();
+        if pushed {
+            self.env.pop();
+        }
         Ok(last_val)
     }
 
@@ -3938,20 +4131,19 @@ impl Interpreter {
             }
 
             res.push("Runtime Errors:".to_string());
-            res.extend(err_lock.clone());
+            res.extend(err_lock.iter().cloned());
 
             cx = 0;
             cy = res.len().saturating_sub(1);
         }
 
-        let send_res = res.clone();
         drop(caret);
         drop(out_lock);
         drop(err_lock);
 
         if self
             .tx
-            .send(crate::EngineMessage::Output(send_res, cx, cy))
+            .send(crate::EngineMessage::Output(res, cx, cy))
             .is_err()
         {
             self.should_exit = true;
@@ -3965,7 +4157,10 @@ impl Interpreter {
     }
 
     fn exec_block(&mut self, stmts: &[Stmt]) -> Result<Signal, String> {
-        self.env.push();
+        let pushed = stmts_declare_vars(stmts);
+        if pushed {
+            self.env.push();
+        }
         let mut res = Ok(Signal::Empty);
 
         for stmt in stmts {
@@ -3989,7 +4184,9 @@ impl Interpreter {
                 Ok(Signal::Empty) => continue,
                 Err(err) => {
                     if self.try_depth > 0 {
-                        self.env.pop();
+                        if pushed {
+                            self.env.pop();
+                        }
                         return Err(err);
                     } else {
                         self.errors.lock().unwrap().push(err);
@@ -4002,7 +4199,9 @@ impl Interpreter {
             }
         }
 
-        self.env.pop();
+        if pushed {
+            self.env.pop();
+        }
         res
     }
 
@@ -4037,6 +4236,11 @@ impl Interpreter {
                 } else if let Value::Dict(map_arc) = &left_val {
                     map_arc.lock().unwrap().insert(index_val, value);
                     Ok(())
+                } else if let Value::String(_) = &left_val {
+                    Err(format!(
+                        "Line {}: Strings are immutable and cannot be modified by index",
+                        line
+                    ))
                 } else {
                     Err(format!("Line {}: Cannot index into non-list/dict", line))
                 }
@@ -4072,6 +4276,9 @@ impl Interpreter {
         if method == "tostr" {
             if args.len() != 0 {
                 return Err(format!("Line {}: 'tostr' expects 0 arguments", line));
+            }
+            if let Value::Image(img) = val {
+                return Ok((Value::String(img.get_b64().to_string()), false));
             }
             if let Value::EnumVariant(enum_name, variant, _) = val {
                 if enum_name == "Image" {
@@ -4218,6 +4425,50 @@ impl Interpreter {
                     }
                     Ok((Value::List(vec_arc.clone()), true))
                 }
+                "reverse" => {
+                    if !args.is_empty() {
+                        return Err(format!("Line {}: 'reverse' expects 0 arguments", line));
+                    }
+                    vec.reverse();
+                    Ok((Value::List(vec_arc.clone()), true))
+                }
+                "sort" => {
+                    if args.len() > 1 {
+                        return Err(format!("Line {}: 'sort' expects 0 or 1 argument", line));
+                    }
+                    let desc = if args.len() == 1 {
+                        if let Value::Bool(b) = args[0] {
+                            b
+                        } else {
+                            return Err(format!(
+                                "Line {}: 'sort' descending flag must be a boolean",
+                                line
+                            ));
+                        }
+                    } else {
+                        false
+                    };
+
+                    if let Some(first) = vec.first() {
+                        if let Value::Number(n) = first {
+                            if n.is_nan() {
+                                return Err(format!(
+                                    "Line {}: Cannot sort list containing NaN",
+                                    line
+                                ));
+                            }
+                        }
+                        for item in vec.iter().skip(1) {
+                            let _ = compare_values(first, item, line)?;
+                        }
+                    }
+
+                    vec.sort_by(|a, b| {
+                        let ord = compare_values(a, b, line).unwrap_or(std::cmp::Ordering::Equal);
+                        if desc { ord.reverse() } else { ord }
+                    });
+                    Ok((Value::List(vec_arc.clone()), true))
+                }
                 _ => Err(format!("Line {}: Undefined list method '{}'", line, method)),
             }
         } else if let Value::Dict(map_arc) = val {
@@ -4351,13 +4602,21 @@ impl Interpreter {
                     Ok((Value::String(res), false))
                 }
                 "count" => {
-                    if args.len() != 1 {
-                        return Err(format!("Line {}: 'count' expects 1 argument", line));
-                    }
-                    if let Value::String(sub) = &args[0] {
-                        Ok((Value::Number(s.matches(sub).count() as f64), false))
+                    if args.is_empty() {
+                        Ok((Value::Number(s.chars().count() as f64), false))
+                    } else if args.len() == 1 {
+                        if let Value::String(sub) = &args[0] {
+                            let cnt = if sub.is_empty() {
+                                s.chars().count()
+                            } else {
+                                s.matches(sub).count()
+                            };
+                            Ok((Value::Number(cnt as f64), false))
+                        } else {
+                            Err(format!("Line {}: 'count' expects a string", line))
+                        }
                     } else {
-                        Err(format!("Line {}: 'count' expects a string", line))
+                        Err(format!("Line {}: 'count' expects 0 or 1 argument", line))
                     }
                 }
                 "index" => {
@@ -4525,11 +4784,268 @@ impl Interpreter {
                     line, method
                 )),
             }
-        } else if let Value::EnumVariant(_, _, _) = val {
-            return Err(format!(
-                "Line {}: Undefined method '{}' for enum variant",
-                line, method
-            ));
+        } else if let Value::Image(img_data) = val {
+            match method {
+                "pixel" => {
+                    if args.len() != 2 {
+                        return Err(format!("Line {}: 'pixel' expects 2 arguments (x, y)", line));
+                    }
+                    let x = parse_coord(&args[0], "pixel", "x", line)?;
+                    let y = parse_coord(&args[1], "pixel", "y", line)?;
+                    let cached = self.get_image_rgba(img_data, line)?;
+                    if x < 0
+                        || y < 0
+                        || (x as u32) >= cached.rgba.width()
+                        || (y as u32) >= cached.rgba.height()
+                    {
+                        return Err(format!(
+                            "Line {}: Coordinates ({}, {}) out of image bounds ({}x{})",
+                            line,
+                            x,
+                            y,
+                            cached.rgba.width(),
+                            cached.rgba.height()
+                        ));
+                    }
+                    let p = cached.rgba.get_pixel(x as u32, y as u32);
+                    let hex = format!("{:02x}{:02x}{:02x}", p.0[0], p.0[1], p.0[2]);
+                    Ok((Value::EnumVariant("Color".to_string(), hex, None), false))
+                }
+                "width" => {
+                    if !args.is_empty() {
+                        return Err(format!("Line {}: 'width' expects 0 arguments", line));
+                    }
+                    let cached = self.get_image_rgba(img_data, line)?;
+                    Ok((Value::Number(cached.rgba.width() as f64), false))
+                }
+                "height" => {
+                    if !args.is_empty() {
+                        return Err(format!("Line {}: 'height' expects 0 arguments", line));
+                    }
+                    let cached = self.get_image_rgba(img_data, line)?;
+                    Ok((Value::Number(cached.rgba.height() as f64), false))
+                }
+                "size" => {
+                    if !args.is_empty() {
+                        return Err(format!("Line {}: 'size' expects 0 arguments", line));
+                    }
+                    let cached = self.get_image_rgba(img_data, line)?;
+                    Ok((
+                        Value::List(Arc::new(Mutex::new(vec![
+                            Value::Number(cached.rgba.width() as f64),
+                            Value::Number(cached.rgba.height() as f64),
+                        ]))),
+                        false,
+                    ))
+                }
+                "crop" => {
+                    if args.len() != 4 {
+                        return Err(format!(
+                            "Line {}: 'crop' expects 4 arguments (x1, y1, x2, y2)",
+                            line
+                        ));
+                    }
+                    let x1 = parse_coord(&args[0], "crop", "x1", line)?;
+                    let y1 = parse_coord(&args[1], "crop", "y1", line)?;
+                    let x2 = parse_coord(&args[2], "crop", "x2", line)?;
+                    let y2 = parse_coord(&args[3], "crop", "y2", line)?;
+
+                    let cached = self.get_image_rgba(img_data, line)?;
+                    let img_w = cached.rgba.width() as i64;
+                    let img_h = cached.rgba.height() as i64;
+
+                    let sx = (x1.min(x2) as i64).max(0);
+                    let sy = (y1.min(y2) as i64).max(0);
+                    let ex = (x1.max(x2) as i64 + 1).min(img_w);
+                    let ey = (y1.max(y2) as i64 + 1).min(img_h);
+
+                    let cw = ex - sx;
+                    let ch = ey - sy;
+                    if cw <= 0 || ch <= 0 {
+                        return Err(format!(
+                            "Line {}: 'crop' region is outside image bounds ({}x{})",
+                            line, img_w, img_h
+                        ));
+                    }
+
+                    let src_w = cached.rgba.width() as usize;
+                    let src_raw = cached.rgba.as_raw();
+                    let cw_u = cw as usize;
+                    let ch_u = ch as usize;
+                    let mut out_raw = vec![0u8; cw_u * ch_u * 4];
+                    for r in 0..ch_u {
+                        let src_off = (((sy as usize) + r) * src_w + (sx as usize)) * 4;
+                        let dst_off = r * cw_u * 4;
+                        out_raw[dst_off..dst_off + cw_u * 4]
+                            .copy_from_slice(&src_raw[src_off..src_off + cw_u * 4]);
+                    }
+
+                    let out_rgba = image::RgbaImage::from_raw(cw as u32, ch as u32, out_raw)
+                        .ok_or_else(|| {
+                            format!("Line {}: Failed to construct cropped image", line)
+                        })?;
+                    Ok((
+                        Value::Image(Arc::new(ImageData::from_rgba(out_rgba))),
+                        false,
+                    ))
+                }
+                "pixelsearch" => {
+                    let cached = self.get_image_rgba(img_data, line)?;
+                    let (sx, sy, w, h, color_val, tol_val) = match args.len() {
+                        1 | 2 => (
+                            0,
+                            0,
+                            cached.rgba.width() as i32,
+                            cached.rgba.height() as i32,
+                            &args[0],
+                            args.get(1),
+                        ),
+                        5 | 6 => {
+                            let x1 = parse_coord(&args[0], "pixelsearch", "x1", line)?;
+                            let y1 = parse_coord(&args[1], "pixelsearch", "y1", line)?;
+                            let x2 = parse_coord(&args[2], "pixelsearch", "x2", line)?;
+                            let y2 = parse_coord(&args[3], "pixelsearch", "y2", line)?;
+                            let w = (x1 as i64 - x2 as i64)
+                                .abs()
+                                .saturating_add(1)
+                                .min(i32::MAX as i64) as i32;
+                            let h = (y1 as i64 - y2 as i64)
+                                .abs()
+                                .saturating_add(1)
+                                .min(i32::MAX as i64) as i32;
+                            (x1.min(x2), y1.min(y2), w, h, &args[4], args.get(5))
+                        }
+                        _ => {
+                            return Err(format!(
+                                "Line {}: 'pixelsearch' expects 5 or 6 arguments (or 1 or 2 for full image)",
+                                line
+                            ));
+                        }
+                    };
+
+                    let (tr, tg, tb) =
+                        extract_color_rgb(color_val, "pixelsearch", None, false, line)?;
+                    let tol = match tol_val {
+                        Some(Value::Number(n)) if n.is_finite() => n.clamp(0.0, 255.0) as u8,
+                        Some(_) => {
+                            return Err(format!(
+                                "Line {}: 'pixelsearch' tolerance must be a finite number",
+                                line
+                            ));
+                        }
+                        None => 0u8,
+                    };
+
+                    match search_image_pixels(&cached.rgba, sx, sy, w, h, tr, tg, tb, tol) {
+                        Some((fx, fy)) => Ok((
+                            Value::List(Arc::new(Mutex::new(vec![
+                                Value::Number(fx as f64),
+                                Value::Number(fy as f64),
+                            ]))),
+                            false,
+                        )),
+                        None => Ok((Value::Nil, false)),
+                    }
+                }
+                "imgsearch" => {
+                    let haystack = self.get_image_rgba(img_data, line)?;
+                    let (sx, sy, w, h, needle_val, tol_val) = match args.len() {
+                        1 | 2 => (
+                            0,
+                            0,
+                            haystack.rgba.width() as i32,
+                            haystack.rgba.height() as i32,
+                            &args[0],
+                            args.get(1),
+                        ),
+                        5 | 6 => {
+                            let x1 = parse_coord(&args[0], "imgsearch", "x1", line)?;
+                            let y1 = parse_coord(&args[1], "imgsearch", "y1", line)?;
+                            let x2 = parse_coord(&args[2], "imgsearch", "x2", line)?;
+                            let y2 = parse_coord(&args[3], "imgsearch", "y2", line)?;
+                            let w = (x1 as i64 - x2 as i64)
+                                .abs()
+                                .saturating_add(1)
+                                .min(i32::MAX as i64) as i32;
+                            let h = (y1 as i64 - y2 as i64)
+                                .abs()
+                                .saturating_add(1)
+                                .min(i32::MAX as i64) as i32;
+                            (x1.min(x2), y1.min(y2), w, h, &args[4], args.get(5))
+                        }
+                        _ => {
+                            return Err(format!(
+                                "Line {}: 'imgsearch' expects 5 or 6 arguments (or 1 or 2 for full image)",
+                                line
+                            ));
+                        }
+                    };
+
+                    let needle_data = match needle_val {
+                        Value::Image(data) => data,
+                        _ => {
+                            return Err(format!(
+                                "Line {}: 'imgsearch' expects an Image enum",
+                                line
+                            ));
+                        }
+                    };
+                    let tol = match tol_val {
+                        Some(Value::Number(n)) if n.is_finite() => n.clamp(0.0, 255.0) as u8,
+                        Some(_) => {
+                            return Err(format!(
+                                "Line {}: 'imgsearch' tolerance must be a finite number",
+                                line
+                            ));
+                        }
+                        None => 0u8,
+                    };
+
+                    let needle = self.get_image_rgba(needle_data, line)?;
+                    match search_image_in_image(&haystack.rgba, sx, sy, w, h, &needle, tol) {
+                        Some((fx, fy)) => Ok((
+                            Value::List(Arc::new(Mutex::new(vec![
+                                Value::Number(fx as f64),
+                                Value::Number(fy as f64),
+                            ]))),
+                            false,
+                        )),
+                        None => Ok((Value::Nil, false)),
+                    }
+                }
+                _ => Err(format!(
+                    "Line {}: Undefined Image method '{}'",
+                    line, method
+                )),
+            }
+        } else if let Value::EnumVariant(enum_name, _, _) = val {
+            if enum_name == "Color" || enum_name == "Background" {
+                match method {
+                    "rgb" => {
+                        if !args.is_empty() {
+                            return Err(format!("Line {}: 'rgb' expects 0 arguments", line));
+                        }
+                        let (r, g, b) = extract_color_rgb(val, "rgb", None, true, line)?;
+                        Ok((
+                            Value::List(Arc::new(Mutex::new(vec![
+                                Value::Number(r as f64),
+                                Value::Number(g as f64),
+                                Value::Number(b as f64),
+                            ]))),
+                            false,
+                        ))
+                    }
+                    _ => Err(format!(
+                        "Line {}: Undefined {} method '{}'",
+                        line, enum_name, method
+                    )),
+                }
+            } else {
+                Err(format!(
+                    "Line {}: Undefined method '{}' for enum variant",
+                    line, method
+                ))
+            }
         } else {
             Err(format!("Line {}: Method call on an invalid value", line))
         }
@@ -4689,7 +5205,6 @@ impl Interpreter {
             Stmt::Async(body, _) => {
                 let async_env = Environment {
                     scopes: self.env.scopes.clone(),
-                    constants: self.env.constants.clone(),
                 };
 
                 let tx_clone = self.tx.clone();
@@ -4701,8 +5216,10 @@ impl Interpreter {
                 let output_clone = Arc::clone(&self.output);
                 let errors_clone = Arc::clone(&self.errors);
                 let caret_clone = Arc::clone(&self.caret);
-                let next_rng_state = self.rng_state.wrapping_add(1);
+                let next_rng_state = fresh_rng_seed();
                 let macro_rel_path_clone = self.macro_rel_path.clone();
+                let start_time = self.start_time;
+                let img_cache = Arc::clone(&self.img_cache);
 
                 std::thread::spawn(move || {
                     let (_, dummy_rx) = std::sync::mpsc::channel();
@@ -4721,6 +5238,8 @@ impl Interpreter {
                         macro_rel_path: macro_rel_path_clone,
                         try_depth: 0,
                         last_output_time: std::time::Instant::now(),
+                        start_time,
+                        img_cache,
                     };
 
                     let _ = async_interp.exec_block(&body_clone);
@@ -4766,6 +5285,45 @@ impl Interpreter {
     ) -> Result<Value, String> {
         match (left, right) {
             (Value::Number(ln), Value::Number(rn)) => match op {
+                BinaryOp::BitAnd
+                | BinaryOp::BitOr
+                | BinaryOp::BitXor
+                | BinaryOp::Shl
+                | BinaryOp::Shr => {
+                    if !ln.is_finite() || !rn.is_finite() {
+                        return Err(format!(
+                            "Line {}: Bitwise operands must be finite numbers",
+                            line
+                        ));
+                    }
+                    let a = ln.trunc() as i64;
+                    let b = rn.trunc() as i64;
+                    let res = match op {
+                        BinaryOp::BitAnd => (a & b) as f64,
+                        BinaryOp::BitOr => (a | b) as f64,
+                        BinaryOp::BitXor => (a ^ b) as f64,
+                        BinaryOp::Shl => {
+                            if b < 0 {
+                                return Err(format!("Line {}: Negative shift count", line));
+                            } else if b >= 64 {
+                                0.0
+                            } else {
+                                (a.wrapping_shl(b as u32)) as f64
+                            }
+                        }
+                        BinaryOp::Shr => {
+                            if b < 0 {
+                                return Err(format!("Line {}: Negative shift count", line));
+                            } else if b >= 64 {
+                                if a < 0 { -1.0 } else { 0.0 }
+                            } else {
+                                (a >> (b as u32)) as f64
+                            }
+                        }
+                        _ => unreachable!(),
+                    };
+                    Ok(Value::Number(res))
+                }
                 BinaryOp::Add => Ok(Value::Number(ln + rn)),
                 BinaryOp::Sub => Ok(Value::Number(ln - rn)),
                 BinaryOp::Mul => Ok(Value::Number(ln * rn)),
@@ -4895,7 +5453,7 @@ impl Interpreter {
                 Ok(Value::List(Arc::new(Mutex::new(vec))))
             }
             Expr::Dict(items) => {
-                let mut map = std::collections::HashMap::with_capacity(items.len());
+                let mut map = HashMap::with_capacity(items.len());
                 for (k_expr, v_expr) in items {
                     let k_val = self.eval_expr(k_expr)?;
                     let v_val = self.eval_expr(v_expr)?;
@@ -4905,7 +5463,7 @@ impl Interpreter {
             }
             Expr::Ident(name, line) => {
                 if let Some(val) = self.env.get(name) {
-                    Ok(val.clone())
+                    Ok(val)
                 } else {
                     Err(format!("Line {}: Undefined variable '{}'", line, name))
                 }
@@ -4931,7 +5489,9 @@ impl Interpreter {
                                 line, prop
                             ));
                         }
-                    } else if enum_name == "Image" {
+                    }
+                    if enum_name == "Image" {
+                        return Ok(Value::Image(Arc::new(ImageData::from_b64(prop.clone()))));
                     }
                     Ok(Value::EnumVariant(enum_name, prop.clone(), None))
                 } else {
@@ -4968,8 +5528,28 @@ impl Interpreter {
                     } else {
                         Ok(Value::Nil)
                     }
+                } else if let Value::String(s) = left_val {
+                    if let Value::Number(n) = index_val {
+                        if !n.is_finite() || n.fract() != 0.0 {
+                            return Err(format!("Line {}: String index must be an integer", line));
+                        }
+                        if n < 0.0 {
+                            return Err(format!("Line {}: String index cannot be negative", line));
+                        }
+                        let idx = n as usize;
+                        if let Some(ch) = s.chars().nth(idx) {
+                            Ok(Value::String(ch.to_string()))
+                        } else {
+                            Err(format!("Line {}: String index out of bounds", line))
+                        }
+                    } else {
+                        Err(format!("Line {}: String index must be a number", line))
+                    }
                 } else {
-                    Err(format!("Line {}: Cannot index into non-list/dict", line))
+                    Err(format!(
+                        "Line {}: Cannot index into non-list/dict/string",
+                        line
+                    ))
                 }
             }
             Expr::MethodCall(left, method, args, line) => {
@@ -5039,7 +5619,7 @@ impl Interpreter {
                                 line
                             ));
                         }
-                        return Ok(Value::EnumVariant(enum_name.clone(), method.clone(), None));
+                        return Ok(Value::Image(Arc::new(ImageData::from_b64(method.clone()))));
                     }
                 }
 
@@ -5050,6 +5630,17 @@ impl Interpreter {
             Expr::Not(expr, _) => {
                 let val = self.eval_expr(expr)?;
                 Ok(Value::Bool(!val.is_truthy()))
+            }
+            Expr::BitNot(expr, line) => {
+                let val = self.eval_expr(expr)?;
+                if let Value::Number(n) = val {
+                    if !n.is_finite() {
+                        return Err(format!("Line {}: Bitwise '~' operand must be finite", line));
+                    }
+                    Ok(Value::Number((!(n.trunc() as i64)) as f64))
+                } else {
+                    Err(format!("Line {}: Bitwise '~' expects a Number", line))
+                }
             }
             Expr::Match(expr, branches, default_branch, _) => {
                 let match_val = self.eval_expr(expr)?;
@@ -5115,9 +5706,9 @@ impl Interpreter {
                             ));
                         }
                         if let Value::Number(ms) = eval_args[0].1 {
-                            if ms < 0.0 {
+                            if ms < 0.0 || !ms.is_finite() {
                                 return Err(format!(
-                                    "Line {}: '{}' time cannot be negative",
+                                    "Line {}: '{}' time cannot be negative or infinite",
                                     line, name
                                 ));
                             }
@@ -5191,22 +5782,15 @@ impl Interpreter {
                         let (start, stop, step) =
                             self.parse_range_args(&eval_args, "random", *line)?;
 
-                        let steps = if step > 0.0 {
-                            ((stop - start) / step).ceil()
-                        } else {
-                            ((stop - start) / step).ceil()
-                        };
-
-                        if steps <= 0.0 {
+                        let ratio = (stop - start) / step;
+                        if !ratio.is_finite() || ratio <= 0.0 {
                             return Err(format!("Line {}: 'random' empty range", line));
                         }
 
-                        self.rng_state = self
-                            .rng_state
-                            .wrapping_mul(6364136223846793005)
-                            .wrapping_add(1);
-                        let r = (self.rng_state >> 11) as f64 / (1u64 << 53) as f64;
-                        let choice = (r * steps).floor();
+                        let steps = (ratio - 1e-12 * ratio.max(1.0)).ceil().max(1.0);
+                        let rand_bits = self.next_rand_u64();
+                        let r = (rand_bits >> 11) as f64 / (1u64 << 53) as f64;
+                        let choice = (r * steps).floor().min(steps - 1.0);
 
                         return Ok(Value::Number(start + choice * step));
                     }
@@ -5540,7 +6124,16 @@ impl Interpreter {
                     "mousedelta" => {
                         INIT_MOUSE.call_once(start_mouse_tracker);
                         if MOUSE_TRACKER_FAILED.load(Ordering::Relaxed) {
-                            return Err("Permission denied for mouse tracking.\nRun with sudo or add user to 'input' group.".to_string());
+                            #[cfg(target_os = "linux")]
+                            return Err(format!(
+                                "Line {}: Mouse tracking failed (permission denied on /dev/input/mice and display fallback unavailable).\nRun with sudo or add user to 'input' group.",
+                                line
+                            ));
+                            #[cfg(not(target_os = "linux"))]
+                            return Err(format!(
+                                "Line {}: Failed to initialize raw mouse input tracker.",
+                                line
+                            ));
                         }
                         if eval_args.len() != 0 {
                             return Err(format!(
@@ -5618,16 +6211,13 @@ impl Interpreter {
                         return Ok(Value::Nil);
                     }
                     "time" => {
-                        static SCRIPT_START: std::sync::OnceLock<std::time::Instant> =
-                            std::sync::OnceLock::new();
                         if eval_args.len() != 0 {
                             return Err(format!(
                                 "Line {}: 'time' expects exactly 0 arguments",
                                 line
                             ));
                         }
-                        let start = SCRIPT_START.get_or_init(std::time::Instant::now);
-                        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+                        let elapsed = self.start_time.elapsed().as_secs_f64() * 1000.0;
                         return Ok(Value::Number(elapsed));
                     }
                     "activekeys" => {
@@ -5737,7 +6327,7 @@ impl Interpreter {
                             md_file.set_extension("nuuidata");
 
                             if eval_args.len() == 0 {
-                                let mut map = std::collections::HashMap::new();
+                                let mut map = HashMap::new();
                                 if let Ok(contents) = std::fs::read_to_string(&md_file) {
                                     for md_line in contents.lines() {
                                         if let Some((k, v)) = md_line.split_once('=') {
@@ -5806,8 +6396,14 @@ impl Interpreter {
                             let data = std::fs::read(path).map_err(|e| {
                                 format!("Line {}: Failed to read image: {}", line, e)
                             })?;
+                            let img = image::load_from_memory(&data).map_err(|e| {
+                                format!("Line {}: Failed to decode image: {}", line, e)
+                            })?;
                             let b64 = encode_base64(&data);
-                            return Ok(Value::EnumVariant("Image".to_string(), b64, None));
+                            return Ok(Value::Image(Arc::new(ImageData::from_rgba_and_b64(
+                                img.to_rgba8(),
+                                b64,
+                            ))));
                         } else {
                             return Err(format!("Line {}: 'imgbase' expects a string path", line));
                         }
@@ -5819,31 +6415,21 @@ impl Interpreter {
                                 line
                             ));
                         }
-                        let x1 = if let Value::Number(n) = eval_args[0].1 {
-                            n as i32
-                        } else {
-                            return Err(format!("Line {}: 'snipbase' x1 must be a number", line));
-                        };
-                        let y1 = if let Value::Number(n) = eval_args[1].1 {
-                            n as i32
-                        } else {
-                            return Err(format!("Line {}: 'snipbase' y1 must be a number", line));
-                        };
-                        let x2 = if let Value::Number(n) = eval_args[2].1 {
-                            n as i32
-                        } else {
-                            return Err(format!("Line {}: 'snipbase' x2 must be a number", line));
-                        };
-                        let y2 = if let Value::Number(n) = eval_args[3].1 {
-                            n as i32
-                        } else {
-                            return Err(format!("Line {}: 'snipbase' y2 must be a number", line));
-                        };
+                        let x1 = parse_coord(&eval_args[0].1, "snipbase", "x1", *line)?;
+                        let y1 = parse_coord(&eval_args[1].1, "snipbase", "y1", *line)?;
+                        let x2 = parse_coord(&eval_args[2].1, "snipbase", "x2", *line)?;
+                        let y2 = parse_coord(&eval_args[3].1, "snipbase", "y2", *line)?;
 
                         let start_x = x1.min(x2);
                         let start_y = y1.min(y2);
-                        let w = (x1 - x2).abs() + 1;
-                        let h = (y1 - y2).abs() + 1;
+                        let w = (x1 as i64 - x2 as i64)
+                            .abs()
+                            .saturating_add(1)
+                            .min(i32::MAX as i64) as i32;
+                        let h = (y1 as i64 - y2 as i64)
+                            .abs()
+                            .saturating_add(1)
+                            .min(i32::MAX as i64) as i32;
 
                         if w <= 0 || h <= 0 {
                             return Err(format!(
@@ -5852,185 +6438,179 @@ impl Interpreter {
                             ));
                         }
 
-                        let png_data = snip_screen_png(start_x, start_y, w, h)
+                        let rgba = snip_screen_rgba(start_x, start_y, w, h)
                             .map_err(|e| format!("Line {}: {}", line, e))?;
 
-                        let b64 = encode_base64(&png_data);
-                        return Ok(Value::EnumVariant("Image".to_string(), b64, None));
+                        return Ok(Value::Image(Arc::new(ImageData::from_rgba(rgba))));
                     }
                     "imgsearch" => {
-                        if eval_args.len() < 5 || eval_args.len() > 6 {
-                            return Err(format!(
-                                "Line {}: 'imgsearch' expects 5 or 6 arguments",
-                                line
-                            ));
-                        }
-
-                        let get_num = |val: &Value, arg_num: usize| -> Result<i32, String> {
-                            if let Value::Number(n) = val {
-                                Ok(*n as i32)
-                            } else {
-                                Err(format!(
-                                    "Line {}: 'imgsearch' argument {} must be a number",
-                                    line, arg_num
-                                ))
+                        let (start_x, start_y, w, h, needle_val, tol_val) = match eval_args.len() {
+                            1 | 2 => {
+                                #[cfg(windows)]
+                                let (sx, sy, sw, sh) = get_virtual_screen_bounds()
+                                    .map_err(|e| format!("Line {}: {}", line, e))?;
+                                #[cfg(not(windows))]
+                                let (sx, sy, sw, sh) = {
+                                    let (sw, sh) = get_screen_size()
+                                        .map_err(|e| format!("Line {}: {}", line, e))?;
+                                    (0, 0, sw, sh)
+                                };
+                                (
+                                    sx,
+                                    sy,
+                                    sw,
+                                    sh,
+                                    &eval_args[0].1,
+                                    eval_args.get(1).map(|(_, v)| v),
+                                )
                             }
-                        };
-
-                        let x1 = get_num(&eval_args[0].1, 1)?;
-                        let y1 = get_num(&eval_args[1].1, 2)?;
-                        let x2 = get_num(&eval_args[2].1, 3)?;
-                        let y2 = get_num(&eval_args[3].1, 4)?;
-
-                        let b64 = if let Value::EnumVariant(enum_name, variant, _) = &eval_args[4].1
-                        {
-                            if enum_name == "Image" {
-                                variant.clone()
-                            } else {
+                            5 | 6 => {
+                                let x1 = parse_coord(&eval_args[0].1, "imgsearch", "x1", *line)?;
+                                let y1 = parse_coord(&eval_args[1].1, "imgsearch", "y1", *line)?;
+                                let x2 = parse_coord(&eval_args[2].1, "imgsearch", "x2", *line)?;
+                                let y2 = parse_coord(&eval_args[3].1, "imgsearch", "y2", *line)?;
+                                let sw = (x1 as i64 - x2 as i64)
+                                    .abs()
+                                    .saturating_add(1)
+                                    .min(i32::MAX as i64)
+                                    as i32;
+                                let sh = (y1 as i64 - y2 as i64)
+                                    .abs()
+                                    .saturating_add(1)
+                                    .min(i32::MAX as i64)
+                                    as i32;
+                                (
+                                    x1.min(x2),
+                                    y1.min(y2),
+                                    sw,
+                                    sh,
+                                    &eval_args[4].1,
+                                    eval_args.get(5).map(|(_, v)| v),
+                                )
+                            }
+                            _ => {
                                 return Err(format!(
-                                    "Line {}: 'imgsearch' expects an Image enum for argument 5",
+                                    "Line {}: 'imgsearch' expects 1, 2, 5, or 6 arguments",
                                     line
                                 ));
                             }
+                        };
+
+                        let img_data = if let Value::Image(data) = needle_val {
+                            data
                         } else {
                             return Err(format!(
-                                "Line {}: 'imgsearch' expects an Image enum for argument 5",
+                                "Line {}: 'imgsearch' expects an Image enum",
                                 line
                             ));
                         };
 
-                        let start_x = x1.min(x2);
-                        let start_y = y1.min(y2);
-                        let w = (x1 - x2).abs() + 1;
-                        let h = (y1 - y2).abs() + 1;
-
-                        let tol = if eval_args.len() == 6 {
-                            if let Value::Number(n) = eval_args[5].1 {
+                        let tol = match tol_val {
+                            Some(Value::Number(n)) => {
+                                if !n.is_finite() {
+                                    return Err(format!(
+                                        "Line {}: 'imgsearch' tolerance must be finite",
+                                        line
+                                    ));
+                                }
                                 n.clamp(0.0, 255.0) as u8
-                            } else {
+                            }
+                            Some(_) => {
                                 return Err(format!(
                                     "Line {}: 'imgsearch' tolerance must be a number",
                                     line
                                 ));
                             }
-                        } else {
-                            0u8
+                            None => 0u8,
                         };
 
-                        let decoded =
-                            decode_base64(&b64).map_err(|e| format!("Line {}: {}", line, e))?;
-                        let img = image::load_from_memory(&decoded)
-                            .map_err(|e| format!("Line {}: Failed to load image: {}", line, e))?;
-                        let rgba = img.to_rgba8();
-                        let img_w = rgba.width() as i32;
-                        let img_h = rgba.height() as i32;
-                        let img_data = rgba.into_raw();
+                        let cached = self.get_image_rgba(img_data, *line)?;
 
-                        match search_screen_image(
-                            start_x, start_y, w, h, &img_data, img_w, img_h, tol,
-                        ) {
+                        match search_screen_image(start_x, start_y, w, h, &cached, tol) {
                             Ok(Some((x, y))) => {
                                 return Ok(Value::List(Arc::new(Mutex::new(vec![
                                     Value::Number(x as f64),
                                     Value::Number(y as f64),
                                 ]))));
                             }
-                            Ok(std::option::Option::None) => return Ok(Value::Nil),
+                            Ok(None) => return Ok(Value::Nil),
                             Err(e) => return Err(format!("Line {}: {}", line, e)),
                         }
                     }
                     "pixelsearch" => {
-                        if eval_args.len() < 5 || eval_args.len() > 6 {
-                            return Err(format!(
-                                "Line {}: 'pixelsearch' expects 5 or 6 arguments",
-                                line
-                            ));
-                        }
-                        let x1 = if let Value::Number(n) = eval_args[0].1 {
-                            n as i32
-                        } else {
-                            return Err(format!(
-                                "Line {}: 'pixelsearch' x1 must be a number",
-                                line
-                            ));
-                        };
-                        let y1 = if let Value::Number(n) = eval_args[1].1 {
-                            n as i32
-                        } else {
-                            return Err(format!(
-                                "Line {}: 'pixelsearch' y1 must be a number",
-                                line
-                            ));
-                        };
-                        let x2 = if let Value::Number(n) = eval_args[2].1 {
-                            n as i32
-                        } else {
-                            return Err(format!(
-                                "Line {}: 'pixelsearch' x2 must be a number",
-                                line
-                            ));
-                        };
-                        let y2 = if let Value::Number(n) = eval_args[3].1 {
-                            n as i32
-                        } else {
-                            return Err(format!(
-                                "Line {}: 'pixelsearch' y2 must be a number",
-                                line
-                            ));
-                        };
-
-                        let (tr, tg, tb) = if let Value::EnumVariant(
-                            ref enum_name,
-                            ref variant,
-                            _,
-                        ) = eval_args[4].1
-                        {
-                            if enum_name == "Color" {
-                                if let Ok(c) = crate::theme::themecore::parse_color(variant) {
-                                    if let Some(rgb) = c.to_rgb() {
-                                        rgb
-                                    } else {
-                                        return Err(format!(
-                                            "Line {}: 'pixelsearch' color cannot be None",
-                                            line
-                                        ));
-                                    }
-                                } else {
-                                    return Err(format!(
-                                        "Line {}: Invalid color variant '{}'",
-                                        line, variant
-                                    ));
-                                }
-                            } else {
+                        let (start_x, start_y, w, h, color_val, tol_val) = match eval_args.len() {
+                            1 | 2 => {
+                                #[cfg(windows)]
+                                let (sx, sy, sw, sh) = get_virtual_screen_bounds()
+                                    .map_err(|e| format!("Line {}: {}", line, e))?;
+                                #[cfg(not(windows))]
+                                let (sx, sy, sw, sh) = {
+                                    let (sw, sh) = get_screen_size()
+                                        .map_err(|e| format!("Line {}: {}", line, e))?;
+                                    (0, 0, sw, sh)
+                                };
+                                (
+                                    sx,
+                                    sy,
+                                    sw,
+                                    sh,
+                                    &eval_args[0].1,
+                                    eval_args.get(1).map(|(_, v)| v),
+                                )
+                            }
+                            5 | 6 => {
+                                let x1 = parse_coord(&eval_args[0].1, "pixelsearch", "x1", *line)?;
+                                let y1 = parse_coord(&eval_args[1].1, "pixelsearch", "y1", *line)?;
+                                let x2 = parse_coord(&eval_args[2].1, "pixelsearch", "x2", *line)?;
+                                let y2 = parse_coord(&eval_args[3].1, "pixelsearch", "y2", *line)?;
+                                let sw = (x1 as i64 - x2 as i64)
+                                    .abs()
+                                    .saturating_add(1)
+                                    .min(i32::MAX as i64)
+                                    as i32;
+                                let sh = (y1 as i64 - y2 as i64)
+                                    .abs()
+                                    .saturating_add(1)
+                                    .min(i32::MAX as i64)
+                                    as i32;
+                                (
+                                    x1.min(x2),
+                                    y1.min(y2),
+                                    sw,
+                                    sh,
+                                    &eval_args[4].1,
+                                    eval_args.get(5).map(|(_, v)| v),
+                                )
+                            }
+                            _ => {
                                 return Err(format!(
-                                    "Line {}: 'pixelsearch' expects a Color enum for argument 5",
+                                    "Line {}: 'pixelsearch' expects 1, 2, 5, or 6 arguments",
                                     line
                                 ));
                             }
-                        } else {
-                            return Err(format!(
-                                "Line {}: 'pixelsearch' expects a Color enum for argument 5",
-                                line
-                            ));
                         };
 
-                        let tol = if eval_args.len() == 6 {
-                            if let Value::Number(n) = eval_args[5].1 {
+                        let (tr, tg, tb) =
+                            extract_color_rgb(color_val, "pixelsearch", None, false, *line)?;
+
+                        let tol = match tol_val {
+                            Some(Value::Number(n)) => {
+                                if !n.is_finite() {
+                                    return Err(format!(
+                                        "Line {}: 'pixelsearch' tolerance must be finite",
+                                        line
+                                    ));
+                                }
                                 n.clamp(0.0, 255.0) as u8
-                            } else {
+                            }
+                            Some(_) => {
                                 return Err(format!(
                                     "Line {}: 'pixelsearch' tolerance must be a number",
                                     line
                                 ));
                             }
-                        } else {
-                            0u8
+                            None => 0u8,
                         };
-
-                        let start_x = x1.min(x2);
-                        let start_y = y1.min(y2);
-                        let w = (x1 - x2).abs() + 1;
-                        let h = (y1 - y2).abs() + 1;
 
                         match search_screen_pixels(start_x, start_y, w, h, tr, tg, tb, tol) {
                             Ok(Some((fx, fy))) => {
@@ -6039,67 +6619,29 @@ impl Interpreter {
                                     Value::Number(fy as f64),
                                 ]))));
                             }
-                            Ok(std::option::Option::None) => return Ok(Value::Nil),
+                            Ok(None) => return Ok(Value::Nil),
                             Err(e) => return Err(format!("Line {}: {}", line, e)),
                         }
                     }
-                    "comcolor" => {
-                        if eval_args.len() < 2 || eval_args.len() > 3 {
+                    "comcolor" | "compixel" => {
+                        if eval_args.len() != 2 {
                             return Err(format!(
-                                "Line {}: 'comcolor' expects 2 or 3 arguments",
-                                line
+                                "Line {}: '{}' expects exactly 2 arguments",
+                                line, name
                             ));
                         }
 
-                        let get_color = |arg_val: &Value,
-                                         arg_pos: usize|
-                         -> Result<(u8, u8, u8), String> {
-                            if let Value::EnumVariant(enum_name, variant, _) = arg_val {
-                                if enum_name == "Color" {
-                                    if let Ok(c) = crate::theme::themecore::parse_color(variant) {
-                                        if let Some(rgb) = c.to_rgb() {
-                                            return Ok(rgb);
-                                        } else {
-                                            return Err(format!(
-                                                "Line {}: 'comcolor' color cannot be None",
-                                                line
-                                            ));
-                                        }
-                                    } else {
-                                        return Err(format!(
-                                            "Line {}: Invalid color variant '{}'",
-                                            line, variant
-                                        ));
-                                    }
-                                }
-                            }
-                            Err(format!(
-                                "Line {}: 'comcolor' expects a Color enum for argument {}",
-                                line, arg_pos
-                            ))
-                        };
+                        let color1 =
+                            extract_color_rgb(&eval_args[0].1, name, Some(1), false, *line)?;
+                        let color2 =
+                            extract_color_rgb(&eval_args[1].1, name, Some(2), false, *line)?;
 
-                        let color1 = get_color(&eval_args[0].1, 1)?;
-                        let color2 = get_color(&eval_args[1].1, 2)?;
+                        let dr = color1.0.abs_diff(color2.0);
+                        let dg = color1.1.abs_diff(color2.1);
+                        let db = color1.2.abs_diff(color2.2);
+                        let diff = dr.max(dg).max(db);
 
-                        let offset = if eval_args.len() == 3 {
-                            if let Value::Number(n) = eval_args[2].1 {
-                                n.clamp(0.0, 255.0) as u8
-                            } else {
-                                return Err(format!(
-                                    "Line {}: 'comcolor' offset must be a number",
-                                    line
-                                ));
-                            }
-                        } else {
-                            0u8
-                        };
-
-                        let match_r = color1.0.abs_diff(color2.0) <= offset;
-                        let match_g = color1.1.abs_diff(color2.1) <= offset;
-                        let match_b = color1.2.abs_diff(color2.2) <= offset;
-
-                        return Ok(Value::Bool(match_r && match_g && match_b));
+                        return Ok(Value::Number(diff as f64));
                     }
                     "keypress" => {
                         if eval_args.len() < 1 || eval_args.len() > 2 {
@@ -6116,9 +6658,9 @@ impl Interpreter {
 
                         let ms = if eval_args.len() == 2 {
                             if let Value::Number(n) = eval_args[1].1 {
-                                if n < 0.0 {
+                                if n < 0.0 || !n.is_finite() {
                                     return Err(format!(
-                                        "Line {}: 'keypress' duration cannot be negative",
+                                        "Line {}: 'keypress' duration cannot be negative or infinite",
                                         line
                                     ));
                                 }
@@ -6301,6 +6843,320 @@ impl Interpreter {
                             return Err(format!("Line {}: 'setclipboard' expects a string", line));
                         }
                     }
+                    "ord" => {
+                        if eval_args.len() != 1 {
+                            return Err(format!("Line {}: 'ord' expects exactly 1 argument", line));
+                        }
+                        if let Value::String(s) = &eval_args[0].1 {
+                            let count = s.chars().count();
+                            if count != 1 {
+                                return Err(format!(
+                                    "Line {}: 'ord' expected a character, but string of length {} found",
+                                    line, count
+                                ));
+                            }
+                            let c = s.chars().next().unwrap();
+                            return Ok(Value::Number((c as u32) as f64));
+                        } else {
+                            return Err(format!("Line {}: 'ord' expects a string", line));
+                        }
+                    }
+                    "chr" => {
+                        if eval_args.len() != 1 {
+                            return Err(format!("Line {}: 'chr' expects exactly 1 argument", line));
+                        }
+                        if let Value::Number(n) = eval_args[0].1 {
+                            if !n.is_finite() || n.fract() != 0.0 || n < 0.0 || n > 0x10FFFF as f64
+                            {
+                                return Err(format!(
+                                    "Line {}: 'chr' argument must be an integer between 0 and 1114111",
+                                    line
+                                ));
+                            }
+                            let ch = char::from_u32(n as u32).ok_or_else(|| {
+                                format!(
+                                    "Line {}: 'chr' value {} is not a valid Unicode scalar",
+                                    line, n
+                                )
+                            })?;
+                            return Ok(Value::String(ch.to_string()));
+                        } else {
+                            return Err(format!("Line {}: 'chr' expects a number", line));
+                        }
+                    }
+                    "baseencode" => {
+                        if eval_args.len() != 1 {
+                            return Err(format!(
+                                "Line {}: 'baseencode' expects exactly 1 argument",
+                                line
+                            ));
+                        }
+                        match &eval_args[0].1 {
+                            Value::String(s) => {
+                                return Ok(Value::String(encode_base64(s.as_bytes())));
+                            }
+                            Value::List(list_arc) => {
+                                let guard = list_arc.lock().unwrap();
+                                let mut bytes = Vec::with_capacity(guard.len());
+                                for item in guard.iter() {
+                                    if let Value::Number(n) = item {
+                                        if !n.is_finite()
+                                            || n.fract() != 0.0
+                                            || *n < 0.0
+                                            || *n > 255.0
+                                        {
+                                            return Err(format!(
+                                                "Line {}: 'baseencode' byte list elements must be integers 0..255",
+                                                line
+                                            ));
+                                        }
+                                        bytes.push(*n as u8);
+                                    } else {
+                                        return Err(format!(
+                                            "Line {}: 'baseencode' byte list elements must be numbers",
+                                            line
+                                        ));
+                                    }
+                                }
+                                return Ok(Value::String(encode_base64(&bytes)));
+                            }
+                            _ => {
+                                return Err(format!(
+                                    "Line {}: 'baseencode' expects a string or byte list",
+                                    line
+                                ));
+                            }
+                        }
+                    }
+                    "basedecode" => {
+                        if eval_args.len() < 1 || eval_args.len() > 2 {
+                            return Err(format!(
+                                "Line {}: 'basedecode' expects 1 or 2 arguments",
+                                line
+                            ));
+                        }
+                        let as_bytes = if eval_args.len() == 2 {
+                            if let Value::Bool(b) = eval_args[1].1 {
+                                b
+                            } else {
+                                return Err(format!(
+                                    "Line {}: 'basedecode' argument 2 must be a boolean",
+                                    line
+                                ));
+                            }
+                        } else {
+                            false
+                        };
+
+                        if let Value::String(s) = &eval_args[0].1 {
+                            let bytes =
+                                decode_base64(s).map_err(|e| format!("Line {}: {}", line, e))?;
+                            if as_bytes {
+                                let list: Vec<Value> =
+                                    bytes.into_iter().map(|b| Value::Number(b as f64)).collect();
+                                return Ok(Value::List(Arc::new(Mutex::new(list))));
+                            } else {
+                                let decoded_str = String::from_utf8(bytes).map_err(|_| {
+                                    format!(
+                                        "Line {}: 'basedecode' result is not valid UTF-8 (pass True as 2nd arg for raw byte list)",
+                                        line
+                                    )
+                                })?;
+                                return Ok(Value::String(decoded_str));
+                            }
+                        } else {
+                            return Err(format!("Line {}: 'basedecode' expects a string", line));
+                        }
+                    }
+                    "bitand" | "bitor" | "bitxor" | "shl" | "shr" => {
+                        if eval_args.len() != 2 {
+                            return Err(format!(
+                                "Line {}: '{}' expects exactly 2 arguments",
+                                line, name
+                            ));
+                        }
+                        let op = match name.as_str() {
+                            "bitand" => BinaryOp::BitAnd,
+                            "bitor" => BinaryOp::BitOr,
+                            "bitxor" => BinaryOp::BitXor,
+                            "shl" => BinaryOp::Shl,
+                            "shr" => BinaryOp::Shr,
+                            _ => unreachable!(),
+                        };
+                        return self.eval_binary_op(&eval_args[0].1, &op, &eval_args[1].1, *line);
+                    }
+                    "bitnot" => {
+                        if eval_args.len() != 1 {
+                            return Err(format!(
+                                "Line {}: 'bitnot' expects exactly 1 argument",
+                                line
+                            ));
+                        }
+                        if let Value::Number(n) = eval_args[0].1 {
+                            if !n.is_finite() {
+                                return Err(format!(
+                                    "Line {}: 'bitnot' operand must be finite",
+                                    line
+                                ));
+                            }
+                            return Ok(Value::Number((!(n.trunc() as i64)) as f64));
+                        } else {
+                            return Err(format!("Line {}: 'bitnot' expects a number", line));
+                        }
+                    }
+                    "type" => {
+                        if eval_args.len() != 1 {
+                            return Err(format!(
+                                "Line {}: 'type' expects exactly 1 argument",
+                                line
+                            ));
+                        }
+                        let type_name = match &eval_args[0].1 {
+                            Value::Number(_) => "Number",
+                            Value::String(_) => "String",
+                            Value::Bool(_) => "Bool",
+                            Value::List(_) => "List",
+                            Value::Dict(_) => "Dict",
+                            Value::Function(_) => "Function",
+                            Value::BuiltinEnum(_) => "Enum",
+                            Value::EnumVariant(e, _, _) => e.as_str(),
+                            Value::Image(_) => "Image",
+                            Value::Nil => "None",
+                        };
+                        return Ok(Value::String(type_name.to_string()));
+                    }
+                    "sin" | "cos" | "tan" => {
+                        if eval_args.len() != 1 {
+                            return Err(format!(
+                                "Line {}: '{}' expects exactly 1 argument",
+                                line, name
+                            ));
+                        }
+                        if let Value::Number(n) = eval_args[0].1 {
+                            if !n.is_finite() {
+                                return Err(format!(
+                                    "Line {}: '{}' argument must be finite",
+                                    line, name
+                                ));
+                            }
+                            let res = match name.as_str() {
+                                "sin" => n.sin(),
+                                "cos" => n.cos(),
+                                _ => n.tan(),
+                            };
+                            if !res.is_finite() {
+                                return Err(format!(
+                                    "Line {}: '{}' result is not finite",
+                                    line, name
+                                ));
+                            }
+                            return Ok(Value::Number(res));
+                        } else {
+                            return Err(format!("Line {}: '{}' expects a number", line, name));
+                        }
+                    }
+                    "hypot" => {
+                        if eval_args.len() != 2 {
+                            return Err(format!(
+                                "Line {}: 'hypot' expects exactly 2 arguments",
+                                line
+                            ));
+                        }
+                        let a = match eval_args[0].1 {
+                            Value::Number(n) if n.is_finite() => n,
+                            Value::Number(_) => {
+                                return Err(format!("Line {}: 'hypot' x must be finite", line));
+                            }
+                            _ => return Err(format!("Line {}: 'hypot' x must be a number", line)),
+                        };
+                        let b = match eval_args[1].1 {
+                            Value::Number(n) if n.is_finite() => n,
+                            Value::Number(_) => {
+                                return Err(format!("Line {}: 'hypot' y must be finite", line));
+                            }
+                            _ => return Err(format!("Line {}: 'hypot' y must be a number", line)),
+                        };
+                        let res = a.hypot(b);
+                        if !res.is_finite() {
+                            return Err(format!("Line {}: 'hypot' result overflowed", line));
+                        }
+                        return Ok(Value::Number(res));
+                    }
+                    "log" => {
+                        if eval_args.len() < 1 || eval_args.len() > 2 {
+                            return Err(format!("Line {}: 'log' expects 1 or 2 arguments", line));
+                        }
+                        let x = match eval_args[0].1 {
+                            Value::Number(n) if n.is_finite() => n,
+                            Value::Number(_) => {
+                                return Err(format!("Line {}: 'log' x must be finite", line));
+                            }
+                            _ => return Err(format!("Line {}: 'log' x must be a number", line)),
+                        };
+                        if x <= 0.0 {
+                            return Err(format!(
+                                "Line {}: 'log' domain error: x must be > 0",
+                                line
+                            ));
+                        }
+                        let res = if eval_args.len() == 2 {
+                            let base = match eval_args[1].1 {
+                                Value::Number(n) if n.is_finite() => n,
+                                Value::Number(_) => {
+                                    return Err(format!(
+                                        "Line {}: 'log' base must be finite",
+                                        line
+                                    ));
+                                }
+                                _ => {
+                                    return Err(format!(
+                                        "Line {}: 'log' base must be a number",
+                                        line
+                                    ));
+                                }
+                            };
+                            if base <= 0.0 || base == 1.0 {
+                                return Err(format!(
+                                    "Line {}: 'log' base must be > 0 and != 1",
+                                    line
+                                ));
+                            }
+                            x.log(base)
+                        } else {
+                            x.ln()
+                        };
+                        return Ok(Value::Number(res));
+                    }
+                    "epoch" => {
+                        if !eval_args.is_empty() {
+                            return Err(format!(
+                                "Line {}: 'epoch' expects exactly 0 arguments",
+                                line
+                            ));
+                        }
+                        let ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs_f64()
+                            * 1000.0;
+                        return Ok(Value::Number(ms));
+                    }
+                    "read" => {
+                        if eval_args.len() != 1 {
+                            return Err(format!(
+                                "Line {}: 'read' expects exactly 1 argument",
+                                line
+                            ));
+                        }
+                        if let Value::String(path) = &eval_args[0].1 {
+                            let contents = std::fs::read_to_string(path).map_err(|e| {
+                                format!("Line {}: Failed to read file '{}': {}", line, path, e)
+                            })?;
+                            return Ok(Value::String(contents));
+                        } else {
+                            return Err(format!("Line {}: 'read' expects a string path", line));
+                        }
+                    }
                     _ => {}
                 }
 
@@ -6311,7 +7167,7 @@ impl Interpreter {
                 };
 
                 if let Value::Function(func_def) = func_val {
-                    let mut final_args = std::collections::HashMap::new();
+                    let mut final_args = HashMap::new();
                     let mut positional_count = 0;
 
                     for (kw_opt, val) in eval_args {

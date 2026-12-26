@@ -1,7 +1,203 @@
 use super::ast::FunctionDef;
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+
+pub const BASE64_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub fn encode_base64(data: &[u8]) -> String {
+    let mut result = String::with_capacity((data.len() + 2) / 3 * 4);
+    let mut i = 0;
+    while i < data.len() {
+        let b1 = data[i];
+        let b2 = if i + 1 < data.len() { data[i + 1] } else { 0 };
+        let b3 = if i + 2 < data.len() { data[i + 2] } else { 0 };
+
+        let idx1 = b1 >> 2;
+        let idx2 = ((b1 & 0b00000011) << 4) | (b2 >> 4);
+        let idx3 = ((b2 & 0b00001111) << 2) | (b3 >> 6);
+        let idx4 = b3 & 0b00111111;
+
+        result.push(BASE64_ALPHABET[idx1 as usize] as char);
+        result.push(BASE64_ALPHABET[idx2 as usize] as char);
+
+        if i + 1 < data.len() {
+            result.push(BASE64_ALPHABET[idx3 as usize] as char);
+        } else {
+            result.push('=');
+        }
+
+        if i + 2 < data.len() {
+            result.push(BASE64_ALPHABET[idx4 as usize] as char);
+        } else {
+            result.push('=');
+        }
+        i += 3;
+    }
+    result
+}
+
+pub fn decode_base64(encoded: &str) -> Result<Vec<u8>, String> {
+    let mut result = Vec::with_capacity(encoded.len() * 3 / 4);
+    let mut buffer = 0u32;
+    let mut bits_in_buffer = 0;
+
+    for c in encoded.chars() {
+        if c == '=' {
+            break;
+        }
+        if c.is_whitespace() {
+            continue;
+        }
+        let val = match c {
+            'A'..='Z' => c as u32 - 'A' as u32,
+            'a'..='z' => c as u32 - 'a' as u32 + 26,
+            '0'..='9' => c as u32 - '0' as u32 + 52,
+            '+' => 62,
+            '/' => 63,
+            _ => return Err(format!("Invalid base64 character: {}", c)),
+        };
+        buffer = (buffer << 6) | val;
+        bits_in_buffer += 6;
+        if bits_in_buffer >= 8 {
+            bits_in_buffer -= 8;
+            result.push((buffer >> bits_in_buffer) as u8);
+        }
+    }
+    Ok(result)
+}
+
+pub fn encode_rgba_png(rgba_data: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    use image::ImageEncoder;
+    let encoder = image::codecs::png::PngEncoder::new_with_quality(
+        &mut cursor,
+        image::codecs::png::CompressionType::Fast,
+        image::codecs::png::FilterType::NoFilter,
+    );
+
+    encoder
+        .write_image(rgba_data, w, h, image::ExtendedColorType::Rgba8)
+        .map_err(|e| format!("Failed to encode image: {}", e))?;
+
+    Ok(cursor.into_inner())
+}
+
+pub struct CachedImage {
+    pub rgba: image::RgbaImage,
+    ordered_t_pixels: OnceLock<Vec<(i32, i32, u8, u8, u8)>>,
+}
+
+impl fmt::Debug for CachedImage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "CachedImage({}x{})",
+            self.rgba.width(),
+            self.rgba.height()
+        )
+    }
+}
+
+impl CachedImage {
+    pub fn from_rgba(rgba: image::RgbaImage) -> Self {
+        Self {
+            rgba,
+            ordered_t_pixels: OnceLock::new(),
+        }
+    }
+
+    pub fn ordered_template_pixels(&self) -> &[(i32, i32, u8, u8, u8)] {
+        self.ordered_t_pixels.get_or_init(|| {
+            let img_w = self.rgba.width() as i32;
+            let img_h = self.rgba.height() as i32;
+            let img_rgba = self.rgba.as_raw();
+            let mut t_pixels = Vec::with_capacity((img_w * img_h) as usize);
+            for r in 0..img_h {
+                for c in 0..img_w {
+                    let i_idx = ((r * img_w + c) * 4) as usize;
+                    if img_rgba[i_idx + 3] > 128 {
+                        t_pixels.push((
+                            c,
+                            r,
+                            img_rgba[i_idx],
+                            img_rgba[i_idx + 1],
+                            img_rgba[i_idx + 2],
+                        ));
+                    }
+                }
+            }
+            if t_pixels.len() > 20 {
+                let mut ordered = Vec::with_capacity(t_pixels.len());
+                let step = t_pixels.len() / 20;
+                for i in 0..20 {
+                    ordered.push(t_pixels[i * step]);
+                }
+                for (i, p) in t_pixels.into_iter().enumerate() {
+                    if i % step != 0 || i >= 20 * step {
+                        ordered.push(p);
+                    }
+                }
+                ordered
+            } else {
+                t_pixels
+            }
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct ImageData {
+    pub rgba: OnceLock<Arc<CachedImage>>,
+    pub b64: OnceLock<String>,
+}
+
+impl ImageData {
+    pub fn from_rgba(rgba: image::RgbaImage) -> Self {
+        let cell = OnceLock::new();
+        let _ = cell.set(Arc::new(CachedImage::from_rgba(rgba)));
+        Self {
+            rgba: cell,
+            b64: OnceLock::new(),
+        }
+    }
+
+    pub fn from_b64(b64: String) -> Self {
+        let cell = OnceLock::new();
+        let _ = cell.set(b64);
+        Self {
+            rgba: OnceLock::new(),
+            b64: cell,
+        }
+    }
+
+    pub fn from_rgba_and_b64(rgba: image::RgbaImage, b64: String) -> Self {
+        let rgba_cell = OnceLock::new();
+        let _ = rgba_cell.set(Arc::new(CachedImage::from_rgba(rgba)));
+        let b64_cell = OnceLock::new();
+        let _ = b64_cell.set(b64);
+        Self {
+            rgba: rgba_cell,
+            b64: b64_cell,
+        }
+    }
+
+    pub fn get_b64(&self) -> &str {
+        self.b64
+            .get_or_init(|| {
+                if let Some(cached) = self.rgba.get() {
+                    let w = cached.rgba.width();
+                    let h = cached.rgba.height();
+                    if let Ok(png) = encode_rgba_png(cached.rgba.as_raw(), w, h) {
+                        return encode_base64(&png);
+                    }
+                }
+                String::new()
+            })
+            .as_str()
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum Value {
@@ -13,6 +209,7 @@ pub enum Value {
     Function(Arc<FunctionDef>),
     BuiltinEnum(String),
     EnumVariant(String, String, Option<Box<Value>>),
+    Image(Arc<ImageData>),
     Nil,
 }
 
@@ -47,6 +244,7 @@ impl PartialEq for Value {
             (Value::EnumVariant(e1, v1, i1), Value::EnumVariant(e2, v2, i2)) => {
                 e1 == e2 && v1 == v2 && i1 == i2
             }
+            (Value::Image(a), Value::Image(b)) => Arc::ptr_eq(a, b) || a.get_b64() == b.get_b64(),
             (Value::Nil, Value::Nil) => true,
             _ => false,
         }
@@ -110,6 +308,10 @@ impl std::hash::Hash for Value {
                 v.hash(state);
                 inner.hash(state);
             }
+            Value::Image(img) => {
+                state.write_u8(10);
+                img.get_b64().hash(state);
+            }
             Value::Nil => {
                 state.write_u8(7);
             }
@@ -126,7 +328,7 @@ impl Value {
             Value::List(l) => l.try_lock().map(|l| !l.is_empty()).unwrap_or(true),
             Value::Dict(d) => d.try_lock().map(|d| !d.is_empty()).unwrap_or(true),
             Value::Function(_) => true,
-            Value::BuiltinEnum(_) | Value::EnumVariant(..) => true,
+            Value::BuiltinEnum(_) | Value::EnumVariant(..) | Value::Image(_) => true,
             Value::Nil => false,
         }
     }
@@ -196,6 +398,7 @@ impl fmt::Display for Value {
                     write!(f, "{}::{}", e, v)
                 }
             }
+            Value::Image(img) => write!(f, "{}", img.get_b64()),
             Value::Nil => write!(f, "None"),
         }
     }

@@ -12,6 +12,12 @@ pub enum TokenKind {
     Slash,
     Percent,
     StarStar,
+    Amp,
+    Pipe,
+    Caret,
+    Tilde,
+    Shl,
+    Shr,
     Eq,
     PlusEq,
     MinusEq,
@@ -19,6 +25,11 @@ pub enum TokenKind {
     SlashEq,
     PercentEq,
     StarStarEq,
+    AmpEq,
+    PipeEq,
+    CaretEq,
+    ShlEq,
+    ShrEq,
     EqEq,
     NotEq,
     Less,
@@ -341,6 +352,19 @@ impl<'a> Lexer<'a> {
                             kind: TokenKind::LessEq,
                             line: self.line,
                         };
+                    } else if self.peek() == '<' {
+                        self.advance();
+                        if self.peek() == '=' {
+                            self.advance();
+                            return Token {
+                                kind: TokenKind::ShlEq,
+                                line: self.line,
+                            };
+                        }
+                        return Token {
+                            kind: TokenKind::Shl,
+                            line: self.line,
+                        };
                     }
                     return Token {
                         kind: TokenKind::Less,
@@ -355,9 +379,71 @@ impl<'a> Lexer<'a> {
                             kind: TokenKind::GreaterEq,
                             line: self.line,
                         };
+                    } else if self.peek() == '>' {
+                        self.advance();
+                        if self.peek() == '=' {
+                            self.advance();
+                            return Token {
+                                kind: TokenKind::ShrEq,
+                                line: self.line,
+                            };
+                        }
+                        return Token {
+                            kind: TokenKind::Shr,
+                            line: self.line,
+                        };
                     }
                     return Token {
                         kind: TokenKind::Greater,
+                        line: self.line,
+                    };
+                }
+                '&' => {
+                    self.advance();
+                    if self.peek() == '=' {
+                        self.advance();
+                        return Token {
+                            kind: TokenKind::AmpEq,
+                            line: self.line,
+                        };
+                    }
+                    return Token {
+                        kind: TokenKind::Amp,
+                        line: self.line,
+                    };
+                }
+                '|' => {
+                    self.advance();
+                    if self.peek() == '=' {
+                        self.advance();
+                        return Token {
+                            kind: TokenKind::PipeEq,
+                            line: self.line,
+                        };
+                    }
+                    return Token {
+                        kind: TokenKind::Pipe,
+                        line: self.line,
+                    };
+                }
+                '^' => {
+                    self.advance();
+                    if self.peek() == '=' {
+                        self.advance();
+                        return Token {
+                            kind: TokenKind::CaretEq,
+                            line: self.line,
+                        };
+                    }
+                    return Token {
+                        kind: TokenKind::Caret,
+                        line: self.line,
+                    };
+                }
+                '~' => {
+                    self.advance();
+                    return Token {
+                        kind: TokenKind::Tilde,
                         line: self.line,
                     };
                 }

@@ -17,6 +17,9 @@ fn calculate_hash(lines: &[String]) -> u64 {
 }
 
 pub fn is_wayland_session() -> bool {
+    if std::env::var("XDG_SESSION_TYPE").unwrap_or_default() == "x11" {
+        return false;
+    }
     if std::env::var("WAYLAND_DISPLAY").is_ok()
         || std::env::var("XDG_SESSION_TYPE").unwrap_or_default() == "wayland"
     {
@@ -45,7 +48,8 @@ pub fn is_wayland_session() -> bool {
 
 #[cfg(target_os = "linux")]
 pub fn fix_x11_sudo_env() {
-    unsafe {
+    static INIT_X11_ENV: std::sync::Once = std::sync::Once::new();
+    INIT_X11_ENV.call_once(|| unsafe {
         if libc::geteuid() == 0 {
             if let Ok(sudo_user) = std::env::var("SUDO_USER") {
                 if std::env::var("DISPLAY").is_err()
@@ -77,7 +81,7 @@ pub fn fix_x11_sudo_env() {
                 }
             }
         }
-    }
+    });
 }
 
 pub fn build_clipboard_cmd(program: &str, args: &[&str]) -> std::process::Command {
@@ -108,6 +112,26 @@ pub fn build_clipboard_cmd(program: &str, args: &[&str]) -> std::process::Comman
             }
             if !wd.is_empty() {
                 cmd.arg(format!("WAYLAND_DISPLAY={}", wd));
+            }
+
+            let mut his = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default();
+            if his.is_empty() {
+                for base in [&format!("{}/hypr", xdg_dir), "/tmp/hypr"] {
+                    if let Ok(entries) = std::fs::read_dir(base) {
+                        for entry in entries.filter_map(Result::ok) {
+                            if entry.path().join(".socket.sock").exists() {
+                                his = entry.file_name().to_string_lossy().into_owned();
+                                break;
+                            }
+                        }
+                    }
+                    if !his.is_empty() {
+                        break;
+                    }
+                }
+            }
+            if !his.is_empty() {
+                cmd.arg(format!("HYPRLAND_INSTANCE_SIGNATURE={}", his));
             }
         }
 
@@ -3677,6 +3701,16 @@ impl Editor {
                                     | "round"
                                     | "sqrt"
                                     | "tostr"
+                                    | "pixel"
+                                    | "width"
+                                    | "height"
+                                    | "size"
+                                    | "pixelsearch"
+                                    | "imgsearch"
+                                    | "crop"
+                                    | "rgb"
+                                    | "sort"
+                                    | "reverse"
                             );
 
                             let is_func = skip_idx < line_chars.len()
@@ -3702,10 +3736,10 @@ impl Editor {
                                 syntax_modifiers.push(Modifier::None);
                             }
                         }
-                    } else if "+-=*/<>!:".contains(c) {
+                    } else if "+-=*/<>!:&|^~".contains(c) {
                         let start = idx;
                         idx += 1;
-                        while idx < line_chars.len() && "+-=*/<>!:".contains(line_chars[idx]) {
+                        while idx < line_chars.len() && "+-=*/<>!:&|^~".contains(line_chars[idx]) {
                             idx += 1;
                         }
                         for k in start..idx {

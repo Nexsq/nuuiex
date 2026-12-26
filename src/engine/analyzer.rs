@@ -316,6 +316,16 @@ impl Analyzer {
                         | "round"
                         | "sqrt"
                         | "tostr"
+                        | "pixel"
+                        | "width"
+                        | "height"
+                        | "size"
+                        | "pixelsearch"
+                        | "imgsearch"
+                        | "crop"
+                        | "rgb"
+                        | "sort"
+                        | "reverse"
                 );
 
                 if !is_valid_method {
@@ -368,7 +378,7 @@ impl Analyzer {
                     }
                 }
             }
-            Expr::Not(expr, _) => {
+            Expr::Not(expr, _) | Expr::BitNot(expr, _) => {
                 self.analyze_expr(expr);
             }
             Expr::Binary(left, _, right, _) => {
@@ -444,7 +454,7 @@ impl Analyzer {
                                 }
                             }
                         }
-                        "exec" | "write" | "setclipboard" => {
+                        "exec" | "write" | "setclipboard" | "read" => {
                             if args.len() != 1 {
                                 self.error(*line, format!("'{}' expects exactly 1 argument", name));
                             } else if matches!(
@@ -574,9 +584,37 @@ impl Analyzer {
                             }
                         }
                         "imgsearch" => {
-                            if args.len() < 5 || args.len() > 6 {
-                                self.error(*line, format!("'{}' expects 5 or 6 arguments", name));
-                            } else {
+                            if args.len() == 1 || args.len() == 2 {
+                                if matches!(
+                                    args[0].1,
+                                    Expr::String(_)
+                                        | Expr::Number(_)
+                                        | Expr::Bool(_)
+                                        | Expr::List(_)
+                                        | Expr::Dict(_)
+                                        | Expr::FormatString(_)
+                                ) {
+                                    self.error(
+                                        *line,
+                                        format!("'{}' expects an Image enum for argument 1", name),
+                                    );
+                                }
+                                if args.len() == 2
+                                    && matches!(
+                                        args[1].1,
+                                        Expr::String(_)
+                                            | Expr::Bool(_)
+                                            | Expr::List(_)
+                                            | Expr::Dict(_)
+                                            | Expr::FormatString(_)
+                                    )
+                                {
+                                    self.error(
+                                        *line,
+                                        format!("'{}' expects tolerance to be a Number", name),
+                                    );
+                                }
+                            } else if args.len() == 5 || args.len() == 6 {
                                 for i in 0..4 {
                                     if matches!(
                                         args[i].1,
@@ -609,27 +647,60 @@ impl Analyzer {
                                         format!("'{}' expects an Image enum for argument 5", name),
                                     );
                                 }
-                                if args.len() == 6 {
-                                    if matches!(
+                                if args.len() == 6
+                                    && matches!(
                                         args[5].1,
                                         Expr::String(_)
                                             | Expr::Bool(_)
                                             | Expr::List(_)
                                             | Expr::Dict(_)
                                             | Expr::FormatString(_)
-                                    ) {
-                                        self.error(
-                                            *line,
-                                            format!("'{}' expects tolerance to be a Number", name),
-                                        );
-                                    }
+                                    )
+                                {
+                                    self.error(
+                                        *line,
+                                        format!("'{}' expects tolerance to be a Number", name),
+                                    );
                                 }
+                            } else {
+                                self.error(
+                                    *line,
+                                    format!("'{}' expects 1, 2, 5, or 6 arguments", name),
+                                );
                             }
                         }
                         "pixelsearch" => {
-                            if args.len() < 5 || args.len() > 6 {
-                                self.error(*line, format!("'{}' expects 5 or 6 arguments", name));
-                            } else {
+                            if args.len() == 1 || args.len() == 2 {
+                                if matches!(
+                                    args[0].1,
+                                    Expr::String(_)
+                                        | Expr::Number(_)
+                                        | Expr::Bool(_)
+                                        | Expr::List(_)
+                                        | Expr::Dict(_)
+                                        | Expr::FormatString(_)
+                                ) {
+                                    self.error(
+                                        *line,
+                                        format!("'{}' expects a Color enum for argument 1", name),
+                                    );
+                                }
+                                if args.len() == 2
+                                    && matches!(
+                                        args[1].1,
+                                        Expr::String(_)
+                                            | Expr::Bool(_)
+                                            | Expr::List(_)
+                                            | Expr::Dict(_)
+                                            | Expr::FormatString(_)
+                                    )
+                                {
+                                    self.error(
+                                        *line,
+                                        format!("'{}' expects tolerance to be a Number", name),
+                                    );
+                                }
+                            } else if args.len() == 5 || args.len() == 6 {
                                 for i in 0..4 {
                                     if matches!(
                                         args[i].1,
@@ -662,26 +733,34 @@ impl Analyzer {
                                         format!("'{}' expects a Color enum for argument 5", name),
                                     );
                                 }
-                                if args.len() == 6 {
-                                    if matches!(
+                                if args.len() == 6
+                                    && matches!(
                                         args[5].1,
                                         Expr::String(_)
                                             | Expr::Bool(_)
                                             | Expr::List(_)
                                             | Expr::Dict(_)
                                             | Expr::FormatString(_)
-                                    ) {
-                                        self.error(
-                                            *line,
-                                            format!("'{}' expects tolerance to be a Number", name),
-                                        );
-                                    }
+                                    )
+                                {
+                                    self.error(
+                                        *line,
+                                        format!("'{}' expects tolerance to be a Number", name),
+                                    );
                                 }
+                            } else {
+                                self.error(
+                                    *line,
+                                    format!("'{}' expects 1, 2, 5, or 6 arguments", name),
+                                );
                             }
                         }
-                        "comcolor" => {
-                            if args.len() < 2 || args.len() > 3 {
-                                self.error(*line, format!("'{}' expects 2 or 3 arguments", name));
+                        "comcolor" | "compixel" => {
+                            if args.len() != 2 {
+                                self.error(
+                                    *line,
+                                    format!("'{}' expects exactly 2 arguments", name),
+                                );
                             } else {
                                 for i in 0..2 {
                                     if matches!(
@@ -703,24 +782,96 @@ impl Analyzer {
                                         );
                                     }
                                 }
-                                if args.len() == 3 {
+                            }
+                        }
+                        "ord" => {
+                            if args.len() != 1 {
+                                self.error(*line, format!("'{}' expects exactly 1 argument", name));
+                            } else if matches!(
+                                args[0].1,
+                                Expr::Number(_) | Expr::Bool(_) | Expr::List(_) | Expr::Dict(_)
+                            ) {
+                                self.error(*line, format!("'{}' expects a String", name));
+                            }
+                        }
+                        "chr" | "bitnot" => {
+                            if args.len() != 1 {
+                                self.error(*line, format!("'{}' expects exactly 1 argument", name));
+                            } else if matches!(
+                                args[0].1,
+                                Expr::String(_)
+                                    | Expr::Bool(_)
+                                    | Expr::List(_)
+                                    | Expr::Dict(_)
+                                    | Expr::FormatString(_)
+                            ) {
+                                self.error(*line, format!("'{}' expects a Number", name));
+                            }
+                        }
+                        "bitand" | "bitor" | "bitxor" | "shl" | "shr" => {
+                            if args.len() != 2 {
+                                self.error(
+                                    *line,
+                                    format!("'{}' expects exactly 2 arguments", name),
+                                );
+                            } else {
+                                for i in 0..2 {
                                     if matches!(
-                                        args[2].1,
+                                        args[i].1,
                                         Expr::String(_)
                                             | Expr::Bool(_)
                                             | Expr::List(_)
                                             | Expr::Dict(_)
                                             | Expr::FormatString(_)
                                     ) {
-                                        self.error(
-                                            *line,
-                                            format!(
-                                                "'{}' expects a Number for the tolerance argument",
-                                                name
-                                            ),
-                                        );
+                                        self.error(*line, format!("'{}' expects Numbers", name));
                                     }
                                 }
+                            }
+                        }
+                        "baseencode" => {
+                            if args.len() != 1 {
+                                self.error(*line, format!("'{}' expects exactly 1 argument", name));
+                            } else if matches!(
+                                args[0].1,
+                                Expr::Number(_) | Expr::Bool(_) | Expr::Dict(_)
+                            ) {
+                                self.error(
+                                    *line,
+                                    format!("'{}' expects a String or byte List", name),
+                                );
+                            }
+                        }
+                        "basedecode" => {
+                            if args.len() < 1 || args.len() > 2 {
+                                self.error(*line, format!("'{}' expects 1 or 2 arguments", name));
+                            } else {
+                                if matches!(
+                                    args[0].1,
+                                    Expr::Number(_) | Expr::Bool(_) | Expr::List(_) | Expr::Dict(_)
+                                ) {
+                                    self.error(*line, format!("'{}' expects a String", name));
+                                }
+                                if args.len() == 2
+                                    && matches!(
+                                        args[1].1,
+                                        Expr::String(_)
+                                            | Expr::Number(_)
+                                            | Expr::List(_)
+                                            | Expr::Dict(_)
+                                            | Expr::FormatString(_)
+                                    )
+                                {
+                                    self.error(
+                                        *line,
+                                        format!("'{}' expects a Boolean for argument 2", name),
+                                    );
+                                }
+                            }
+                        }
+                        "type" => {
+                            if args.len() != 1 {
+                                self.error(*line, format!("'{}' expects exactly 1 argument", name));
                             }
                         }
                         "activekeys" => {
@@ -825,9 +976,9 @@ impl Analyzer {
                                 }
                             }
                         }
-                        "mousex" | "mousey" | "mousedelta" | "time" | "caretx" | "carety"
-                        | "screenx" | "screeny" | "focused" | "displayx" | "displayy"
-                        | "getclipboard" | "onlinux" | "onwindows" | "exit" => {
+                        "mousex" | "mousey" | "mousedelta" | "time" | "epoch" | "caretx"
+                        | "carety" | "screenx" | "screeny" | "focused" | "displayx"
+                        | "displayy" | "getclipboard" | "onlinux" | "onwindows" | "exit" => {
                             if args.len() != 0 {
                                 self.error(
                                     *line,
@@ -857,6 +1008,59 @@ impl Analyzer {
                                     Expr::Bool(_) | Expr::Dict(_) | Expr::Number(_)
                                 ) {
                                     self.error(*line, format!("'{}' single argument must be an iterable (String, List)", name));
+                                }
+                            }
+                        }
+                        "sin" | "cos" | "tan" => {
+                            if args.len() != 1 {
+                                self.error(*line, format!("'{}' expects exactly 1 argument", name));
+                            } else if matches!(
+                                args[0].1,
+                                Expr::String(_)
+                                    | Expr::Bool(_)
+                                    | Expr::List(_)
+                                    | Expr::Dict(_)
+                                    | Expr::FormatString(_)
+                            ) {
+                                self.error(*line, format!("'{}' expects a Number", name));
+                            }
+                        }
+                        "hypot" => {
+                            if args.len() != 2 {
+                                self.error(
+                                    *line,
+                                    format!("'{}' expects exactly 2 arguments", name),
+                                );
+                            } else {
+                                for i in 0..2 {
+                                    if matches!(
+                                        args[i].1,
+                                        Expr::String(_)
+                                            | Expr::Bool(_)
+                                            | Expr::List(_)
+                                            | Expr::Dict(_)
+                                            | Expr::FormatString(_)
+                                    ) {
+                                        self.error(*line, format!("'{}' expects Numbers", name));
+                                    }
+                                }
+                            }
+                        }
+                        "log" => {
+                            if args.len() < 1 || args.len() > 2 {
+                                self.error(*line, format!("'{}' expects 1 or 2 arguments", name));
+                            } else {
+                                for i in 0..args.len() {
+                                    if matches!(
+                                        args[i].1,
+                                        Expr::String(_)
+                                            | Expr::Bool(_)
+                                            | Expr::List(_)
+                                            | Expr::Dict(_)
+                                            | Expr::FormatString(_)
+                                    ) {
+                                        self.error(*line, format!("'{}' expects Numbers", name));
+                                    }
                                 }
                             }
                         }
