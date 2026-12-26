@@ -393,9 +393,9 @@ impl fmt::Display for Value {
                 } else if e == "Image" {
                     write!(f, "{}", v)
                 } else if let Some(i) = inner {
-                    write!(f, "{}::{}({})", e, v, i)
+                    write!(f, "{}:{}({})", e, v, i)
                 } else {
-                    write!(f, "{}::{}", e, v)
+                    write!(f, "{}:{}", e, v)
                 }
             }
             Value::Image(img) => write!(f, "{}", img.get_b64()),
